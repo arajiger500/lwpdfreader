@@ -118,7 +118,7 @@ export function documentGestures(node: HTMLElement, options: Options) {
         !button &&
         !options.singleAction?.() &&
         writingTool(settings.tool) &&
-        settings.fingerDrawing &&
+        (settings.fingerDrawing || (settings.tool === 'lasso' && options.session.isPlacingInk)) &&
         performance.now() - options.session.penFinishedAt >= 350
       ) {
         phase = 'ink';

@@ -1,9 +1,14 @@
 <script lang="ts">
+  import { downloadFile } from '../lib/backup';
+  import { loadPageInk } from '../lib/ink-storage';
+  import { mergeBoards } from '../lib/whiteboard-merge';
+  import { whiteboardSvg } from '../lib/whiteboard-svg';
   import { onMount, tick, untrack } from 'svelte';
   import InkLayer from './InkLayer.svelte';
   import InkToolbar from './InkToolbar.svelte';
   import { documentGestures, type Gesture } from '../lib/ink-touch';
   import { BoardStrokeIndex } from '../lib/board-viewport';
+  import type { Writable } from 'svelte/store';
   import { InkSession } from '../lib/ink-session';
   import type { InkViewport } from '../lib/ink-geometry';
   import { writingTool, type InkSettings, type Stroke } from '../lib/ink-types';
@@ -11,6 +16,7 @@
     BOARD_SIZE,
     boardInkId,
     deleteBoard,
+    listBoards,
     unlinkBoard,
     updateBoard,
     type BoardAnchor,
@@ -22,6 +28,7 @@
     initial,
     anchor,
     preferences,
+    clipboard,
     onChange,
     onClose,
     onError,
@@ -29,17 +36,24 @@
     initial: Whiteboard;
     anchor: BoardAnchor;
     preferences: InkSettings;
+    clipboard: Writable<Stroke[]>;
     onChange: (settings: InkSettings) => void;
     onClose: () => void;
     onError: (error: unknown) => void;
   } = $props();
 
-  const session = untrack(() => new InkSession(boardInkId(initial.id), onError));
+  const session = untrack(() => new InkSession(boardInkId(initial.id), onError, clipboard));
   const status = session.status;
+  const placingInk = session.placingInk;
   const box = [0, 0, BOARD_SIZE, BOARD_SIZE];
   let board = $state(untrack(() => ({ ...initial })));
   let title = $state(untrack(() => initial.title));
   let background = $state<BoardBackground>(untrack(() => initial.background));
+  let mergeForm = $state(false);
+  let mergeSources = $state.raw<Whiteboard[]>([]);
+  let mergeSourceId = $state('');
+  let actionError = $state('');
+  let actions: HTMLDetailsElement;
   let metadataError = $state(false);
   let closing = $state(false);
   let dialog: HTMLDialogElement;
@@ -157,14 +171,52 @@
   async function safely(operation: () => void | Promise<void>, save = true) {
     if (closing) return;
     closing = true;
+    actionError = '';
     document.dispatchEvent(new Event('ink-finish'));
     try {
-      if ((await session.flush()) && (!save || (await saveMetadata()))) await operation();
+      if (await session.flush()) {
+        if (!save || (await saveMetadata())) await operation();
+      }
     } catch (error) {
+      actionError = error instanceof Error ? error.message : String(error);
       onError(error);
     } finally {
       closing = false;
     }
+  }
+  function chooseMergeSource() {
+    void safely(async () => {
+      mergeSources = (await listBoards()).filter((candidate) => candidate.id !== board.id);
+      mergeSourceId = '';
+      actions.open = false;
+      mergeForm = true;
+    });
+  }
+  function merge() {
+    void safely(async () => {
+      const result = await mergeBoards(board.id, mergeSourceId);
+      mergeForm = false;
+      board = result.board;
+      session.resetLasso();
+      await session.refreshPage(1);
+      if (result.bounds) {
+        const { minX, maxX, minY, maxY } = result.bounds;
+        moveTo(
+          (minX + maxX) / 2 - width / (2 * zoom),
+          BOARD_SIZE - (minY + maxY) / 2 - height / (2 * zoom),
+        );
+      }
+    });
+  }
+  function exportSvg() {
+    void safely(async () => {
+      const strokes = await loadPageInk(session.documentId, 1);
+      downloadFile(
+        whiteboardSvg(strokes, board.background),
+        (board.title || 'Whiteboard') + '.svg',
+      );
+      actions.open = false;
+    });
   }
   function history(redo: boolean) {
     document.dispatchEvent(new Event('ink-finish'));
@@ -212,7 +264,10 @@
   onkeydown={historyKey}
   oncancel={(e) => {
     e.preventDefault();
-    void safely(onClose);
+    if (closing) return;
+    if (mergeForm) mergeForm = false;
+    else if ($placingInk) session.placingInk.set(false);
+    else void safely(onClose);
   }}
 >
   <header class="board-header">
@@ -230,9 +285,11 @@
     </select>
     <button aria-label="Zoom out whiteboard" onclick={() => zoomBy(0.8)}>−</button>
     <button aria-label="Zoom in whiteboard" onclick={() => zoomBy(1.25)}>+</button>
-    <details>
+    <details bind:this={actions}>
       <summary>Actions</summary>
       <div>
+        <button disabled={closing} onclick={exportSvg}>Export whiteboard SVG</button>
+        <button disabled={closing} onclick={chooseMergeSource}>Merge whiteboards</button>
         <button
           onclick={() => {
             if (window.confirm('Clear all handwriting on this whiteboard?'))
@@ -261,13 +318,52 @@
       </div>
     </details>
   </header>
+  {#if mergeForm}
+    <form
+      class="board-merge"
+      onsubmit={(event) => {
+        event.preventDefault();
+        merge();
+      }}
+    >
+      {#if mergeSources.length}
+        <label>
+          Merge into {board.title}
+          <select
+            aria-label="Whiteboard to merge"
+            bind:value={mergeSourceId}
+            required
+            disabled={closing}
+          >
+            <option value="" disabled>Select a whiteboard</option>
+            {#each mergeSources as source (source.id)}
+              <option value={source.id}>{source.title}</option>
+            {/each}
+          </select>
+        </label>
+        <p>Moves the selected board’s ink and PDF links into this board.</p>
+        <button type="submit" disabled={!mergeSourceId || closing}>Merge</button>
+      {:else}
+        <p>Create another whiteboard to merge it here.</p>
+      {/if}
+      <button
+        type="button"
+        disabled={closing}
+        onclick={() => {
+          mergeForm = false;
+          actionError = '';
+        }}>Cancel</button
+      >
+    </form>
+  {/if}
+  {#if actionError}<p class="board-error" role="alert">{actionError}</p>{/if}
   {#if metadataError}<button class="board-error" onclick={saveMetadata}
       >Whiteboard settings not saved · Retry</button
     >{/if}
   <div
     class="board-surface"
     bind:this={surface}
-    inert={closing}
+    inert={closing || mergeForm}
     use:documentGestures={{
       settings: () => settings,
       session,
@@ -302,6 +398,7 @@
     </div>
   </div>
   <InkToolbar
+    {session}
     {settings}
     status={$status}
     whiteboard

@@ -19,6 +19,7 @@ const tools = [
   'Pen tool',
   'Freehand highlighter tool',
   'Eraser tool',
+  'Lasso tool',
   'Hand tool',
   'Text highlight tool',
 ];
@@ -506,4 +507,98 @@ test('capture workspace screenshots', async ({ page }) => {
     page.getByRole('button', { name: 'Open whiteboard: Energy transfer sketch' }),
   ).toBeVisible();
   await page.screenshot({ path: 'docs/screenshots/whiteboard-anchors.png' });
+});
+
+test('lasso shares ink between PDF and whiteboard, and merged boards export offscreen ink', async ({
+  page,
+}) => {
+  await open(page);
+  await page.getByLabel('Page fit').selectOption('page');
+  const pdf = page.locator('.pdf-page');
+  const layer = pdf.locator('.ink-layer');
+  await expect(layer).toHaveAttribute('data-ink-loaded', 'true');
+  const bounds = (await layer.boundingBox())!;
+  const x = Math.round(bounds.x + bounds.width / 2);
+  const y = Math.round(bounds.y + bounds.height / 2);
+  const draw = async (points: [number, number][]) => {
+    await page.mouse.move(...points[0]);
+    await page.mouse.down();
+    for (const point of points.slice(1)) await page.mouse.move(...point, { steps: 4 });
+    await page.mouse.up();
+  };
+  await page.getByRole('button', { name: 'Pen tool', exact: true }).click();
+  await page.getByLabel('Pen brush').selectOption('ballpoint');
+  await page.getByRole('button', { name: 'Ink color #c3463f' }).click();
+  await page.getByRole('button', { name: '4 pt', exact: true }).click();
+  await draw([
+    [x - 25, y],
+    [x + 25, y],
+  ]);
+  await expect(pdf.locator('[data-stroke]')).toHaveAttribute('stroke', '#c3463f');
+  await page.getByRole('button', { name: 'Lasso tool', exact: true }).click();
+  await draw([
+    [x - 40, y - 20],
+    [x + 40, y - 20],
+    [x + 40, y + 20],
+    [x - 40, y + 20],
+    [x - 40, y - 20],
+  ]);
+  await expect(pdf.locator('[data-lasso-selected]')).toHaveCount(1);
+  const lasso = page.getByRole('group', { name: 'Lasso actions' });
+  await lasso.getByRole('button', { name: 'Copy', exact: true }).click();
+  await lasso.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(pdf.locator('[data-stroke]')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Undo ink' }).click();
+  await expect(pdf.locator('[data-stroke]')).toHaveCount(1);
+
+  const board = page.getByRole('dialog', { name: 'Whiteboard', exact: true });
+  async function createBoard(title: string, at: number) {
+    await attachAt(page, bounds.width * at, bounds.height * 0.25);
+    await page.getByLabel('Title', { exact: true }).fill(title);
+    await page.getByRole('button', { name: 'Create whiteboard' }).click();
+    await expect(board.locator('.ink-layer')).toHaveAttribute('data-ink-loaded', 'true');
+  }
+  await createBoard('Source', 0.25);
+  await board.getByRole('button', { name: 'Paste', exact: true }).click();
+  await page.mouse.click(500, 350);
+  await expect(board.locator('[data-stroke]')).toHaveAttribute('stroke', '#c3463f');
+  await board.getByRole('button', { name: 'Back to PDF' }).click();
+
+  await createBoard('Target', 0.75);
+  await board.getByRole('button', { name: 'Pen tool', exact: true }).click();
+  await board.getByRole('button', { name: 'Ink color #2856b6' }).click();
+  await draw([
+    [500, 350],
+    [600, 355],
+  ]);
+  await board.getByLabel('Whiteboard background').selectOption('grid');
+  await board.getByText('Actions', { exact: true }).click();
+  await board.getByRole('button', { name: 'Merge whiteboards' }).click();
+  await board.getByLabel('Whiteboard to merge').selectOption({ label: 'Source' });
+  await board.getByRole('button', { name: 'Merge', exact: true }).click();
+  await expect(board.locator('[data-stroke]')).toHaveCount(2);
+
+  const surface = (await board.locator('.board-surface').boundingBox())!;
+  await board.getByRole('button', { name: 'Hand tool', exact: true }).click();
+  for (let i = 0; i < 3; i++)
+    await draw([
+      [surface.x + surface.width - 60, 365],
+      [surface.x + 40, 365],
+    ]);
+  await expect(board.locator('[data-stroke]')).toHaveCount(0);
+
+  await board.getByText('Actions', { exact: true }).click();
+  const downloaded = page.waitForEvent('download');
+  await board.getByRole('button', { name: 'Export whiteboard SVG' }).click();
+  const svg = await downloaded;
+  expect(svg.suggestedFilename()).toBe('Target.svg');
+  const { readFile } = await import('node:fs/promises');
+  const content = await readFile((await svg.path())!, 'utf8');
+  expect(content).toContain('stroke="#c3463f"');
+  expect(content).toContain('stroke="#2856b6"');
+  expect(content).toContain('<pattern id="paper"');
+
+  await board.getByRole('button', { name: 'Back to PDF' }).click();
+  await expect(page.getByRole('button', { name: 'Open whiteboard: Target' })).toHaveCount(2);
+  await expect(page.getByRole('button', { name: 'Open whiteboard: Source' })).toHaveCount(0);
 });

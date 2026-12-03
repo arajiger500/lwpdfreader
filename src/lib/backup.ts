@@ -9,6 +9,7 @@ import {
   hasId,
   boardTombstone,
   validBoardView,
+  resolveBoardId,
 } from './whiteboard-storage';
 const stores = [
   'documents',
@@ -99,10 +100,18 @@ export function validateBackup(raw: unknown): Backup {
       !Number.isSafeInteger(board.updatedAt) ||
       board.updatedAt < 0 ||
       (board.view !== undefined && !validBoardView(board.view)) ||
-      typeof board.deleted !== 'boolean'
+      typeof board.deleted !== 'boolean' ||
+      (board.mergedInto !== undefined &&
+        (!board.deleted || !hasId(board.mergedInto) || board.mergedInto === board.id))
     )
       fail();
     boards.set(board.id, board.deleted);
+  }
+  if (whiteboards.some((board) => board.mergedInto)) {
+    const records = new Map(whiteboards.map((board) => [board.id, board]));
+    for (const board of whiteboards) {
+      if (board.mergedInto && !boards.has(resolveBoardId(board.id, records))) fail();
+    }
   }
   const anchors = new Set<string>();
   for (const link of boardAnchors) {
@@ -196,9 +205,13 @@ export async function exportBackup(documentId?: string): Promise<Backup> {
     tx.objectStore('whiteboards').getAll(),
   ]);
   const linked = new Set(boardAnchors.filter((a) => !a.deleted).map((a) => a.boardId));
-  const whiteboards = allBoards.filter(
-    (board) => !documentId || board.deleted || linked.has(board.id),
-  );
+  const boardsById = new Map(allBoards.map((board) => [board.id, board]));
+  const whiteboards = allBoards.filter((board) => {
+    if (!documentId || linked.has(board.id)) return true;
+    if (!board.mergedInto) return board.deleted;
+    const target = resolveBoardId(board.id, boardsById);
+    return linked.has(target) || boardsById.get(target)?.deleted;
+  });
   if (documentId) {
     const boardInk = await Promise.all(
       whiteboards
@@ -254,38 +267,56 @@ export async function importBackup(raw: unknown) {
     const boards = tx.objectStore('whiteboards');
     const links = tx.objectStore('boardAnchors');
     const unavailable = new Set<string>();
+    const retired = new Set<string>();
+    const byId = new Map((await boards.getAll()).map((board) => [board.id, board]));
     for (const board of b.whiteboards ?? []) {
-      const old = await boards.get(board.id);
+      const old = byId.get(board.id);
       if (board.deleted || old?.deleted) {
         unavailable.add(boardInkId(board.id));
+        if (board.mergedInto && old?.mergedInto && old.mergedInto !== board.mergedInto)
+          throw new Error('This whiteboard was merged into different boards in the two backups.');
         if (!old?.deleted) {
-          await boards.put(boardTombstone(board));
-          for (const link of await links.index('by-board').getAll(board.id))
-            if (!link.deleted) await links.put({ ...link, deleted: true });
+          const tombstone = boardTombstone(board);
+          byId.set(board.id, tombstone);
+          await boards.put(tombstone);
+          retired.add(board.id);
           for (const name of ['ink', 'inkDeleted'] as const) {
             const ink = tx.objectStore(name);
             for (const id of await ink.index('by-document').getAllKeys(boardInkId(board.id)))
               await ink.delete(id);
           }
         }
-      } else if (!old || board.updatedAt > old.updatedAt) await boards.put(board);
+      } else if (!old || board.updatedAt > old.updatedAt) {
+        byId.set(board.id, board);
+        await boards.put(board);
+      }
+    }
+    for (const id of retired) {
+      const target = resolveBoardId(id, byId);
+      for (const link of await links.index('by-board').getAll(id)) {
+        if (!link.deleted)
+          await links.put({
+            ...link,
+            boardId: target,
+            deleted: byId.get(target)?.deleted === true,
+          });
+      }
     }
     for (const link of b.boardAnchors ?? []) {
       const old = await links.get(link.id);
+      const boardId = resolveBoardId(link.boardId, byId);
       if (
         old &&
         (old.documentId !== link.documentId ||
-          old.boardId !== link.boardId ||
+          resolveBoardId(old.boardId, byId) !== boardId ||
           old.page !== link.page ||
           old.x !== link.x ||
           old.y !== link.y)
       )
         throw new Error('Backup whiteboard link identity conflicts with local data.');
-      if (!old || (!old.deleted && (link.deleted || unavailable.has(boardInkId(link.boardId))))) {
-        await links.put({
-          ...link,
-          deleted: link.deleted || unavailable.has(boardInkId(link.boardId)),
-        });
+      const deleted = link.deleted || byId.get(boardId)?.deleted === true;
+      if (!old || (!old.deleted && (deleted || old.boardId !== boardId))) {
+        await links.put({ ...link, boardId, deleted });
       }
     }
     for (const d of b.inkDeleted) {
@@ -327,12 +358,13 @@ export async function importBackup(raw: unknown) {
   );
 }
 export function downloadBackup(b: Backup, name: string) {
-  const url = URL.createObjectURL(
-    new Blob([JSON.stringify(b, null, 2)], { type: 'application/json' }),
-  );
+  downloadFile(new Blob([JSON.stringify(b)], { type: 'application/json' }), name + '.lwpdf.json');
+}
+export function downloadFile(file: Blob, name: string) {
+  const url = URL.createObjectURL(file);
   const a = document.createElement('a');
   a.href = url;
-  a.download = name + '.lwpdf.json';
+  a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }

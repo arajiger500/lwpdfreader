@@ -1,6 +1,7 @@
-import { writable, type Subscriber } from 'svelte/store';
+import { get, writable, type Subscriber } from 'svelte/store';
 import { loadPageInk, applyInkChange } from './ink-storage';
-import { strokeOrder, type InkChange, type Stroke } from './ink-types';
+import { fitsInkPage, pasteInk } from './ink-selection';
+import { strokeOrder, type InkChange, type InkPoint, type Stroke } from './ink-types';
 export interface InkPageState {
   strokes: Stroke[];
   loaded: boolean;
@@ -13,6 +14,12 @@ export interface InkStatus {
   canRedo: boolean;
   historyActions: number;
 }
+export interface LassoSelection {
+  page: number;
+  polygon: InkPoint[];
+  roots: Set<string>;
+}
+
 interface Page {
   state: InkPageState;
   store: ReturnType<typeof writable<InkPageState>>;
@@ -33,6 +40,8 @@ export class InkSession {
     canRedo: false,
     historyActions: 0,
   });
+  readonly selection = writable<LassoSelection | null>(null);
+  readonly placingInk = writable(false);
   private pages = new Map<number, Page>();
   private queue: Job[] = [];
   private undoStack: InkChange[] = [];
@@ -47,6 +56,7 @@ export class InkSession {
   constructor(
     readonly documentId: string,
     private onError: (error: unknown) => void,
+    readonly clipboard = writable<Stroke[]>([]),
   ) {}
   get inputBlocked() {
     return this.failure || this.historyBusy;
@@ -224,6 +234,7 @@ export class InkSession {
     const stack = direction === 'undo' ? this.undoStack : this.redoStack;
     if (this.failure || this.historyBusy || this.queue.length || !stack.length) return;
     const entry = stack.at(-1)!;
+    this.resetLasso();
     this.historyBusy = true;
     this.historyPage = entry.page;
     this.publish();
@@ -250,6 +261,52 @@ export class InkSession {
       this.publish();
       this.evict();
     }
+  }
+  get isPlacingInk() {
+    return get(this.placingInk);
+  }
+  resetLasso() {
+    this.selection.set(null);
+    this.placingInk.set(false);
+  }
+  private selectedStrokes() {
+    const selection = get(this.selection);
+    const page = selection && this.pages.get(selection.page);
+    if (!selection || !page?.state.loaded) return [];
+    return page.state.strokes.filter((stroke) => selection.roots.has(stroke.rootId));
+  }
+  copySelection() {
+    const strokes = this.selectedStrokes();
+    if (strokes.length) this.clipboard.set(strokes);
+  }
+  deleteSelection() {
+    const before = this.selectedStrokes();
+    if (!before.length || this.inputBlocked) return;
+    this.commit({ documentId: this.documentId, page: before[0].page, before, after: [] });
+    this.selection.set(null);
+  }
+  pasteSelection(page: number, at: InkPoint, pageWidth: number, pageHeight: number) {
+    const copied = get(this.clipboard);
+    if (!copied.length || this.inputBlocked) return;
+    const current = this.page(page).state.strokes;
+    if (!fitsInkPage(current, copied))
+      throw new Error('The pasted handwriting exceeds the page capacity.');
+    const start = Math.max(Date.now(), (current.at(-1)?.createdAt ?? 0) + 1);
+    const after = pasteInk(
+      copied,
+      { documentId: this.documentId, page, pageWidth, pageHeight },
+      at,
+      start,
+    );
+    this.commit({ documentId: this.documentId, page, before: [], after });
+    this.resetLasso();
+  }
+  async refreshPage(n: number) {
+    const page = this.page(n);
+    await page.loading;
+    page.state = { ...page.state, loaded: false };
+    page.store.set(page.state);
+    await this.load(n);
   }
   async clearPage(page: number) {
     await this.load(page);

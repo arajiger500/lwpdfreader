@@ -32,12 +32,14 @@ export interface InkChange {
   before: Stroke[];
   after: Stroke[];
 }
-export type InkTool = 'hand' | 'text' | 'pen' | 'marker' | 'eraser';
+export type InkTool = 'hand' | 'text' | 'pen' | 'marker' | 'eraser' | 'lasso';
+export type PenBrush = 'fountain' | 'ballpoint' | 'brush';
 export type Stabilization = 'off' | 'low' | 'medium' | 'high';
 export interface InkSettings {
   version: 1;
   tool: InkTool;
   penColor: string;
+  penBrush: PenBrush;
   markerColor: string;
   penWidth: number;
   markerWidth: number;
@@ -52,6 +54,7 @@ export const defaultInkSettings = (): InkSettings => ({
   version: 1,
   tool: 'text',
   penColor: '#222222',
+  penBrush: 'fountain',
   markerColor: '#f5d742',
   penWidth: 2.2,
   markerWidth: 16,
@@ -63,18 +66,20 @@ export const defaultInkSettings = (): InkSettings => ({
   collapsed: false,
 });
 export const writingTool = (tool: InkTool) =>
-  tool === 'pen' || tool === 'marker' || tool === 'eraser';
+  tool === 'pen' || tool === 'marker' || tool === 'eraser' || tool === 'lasso';
 export function validInkSettings(raw: unknown): InkSettings {
   const fallback = defaultInkSettings();
   if (!raw || typeof raw !== 'object') return fallback;
   const { smoothing, ...saved } = raw as InkSettings & { smoothing?: boolean };
   const s = {
     ...saved,
+    penBrush: saved.penBrush ?? fallback.penBrush,
     stabilization: saved.stabilization ?? (smoothing === false ? 'off' : 'medium'),
   };
   if (
     s.version !== 1 ||
-    !['hand', 'text', 'pen', 'marker', 'eraser'].includes(s.tool) ||
+    !['hand', 'text', 'pen', 'marker', 'eraser', 'lasso'].includes(s.tool) ||
+    !['fountain', 'ballpoint', 'brush'].includes(s.penBrush) ||
     ![s.penColor, s.markerColor].every((c) => typeof c === 'string' && /^#[a-f0-9]{6}$/i.test(c)) ||
     !Number.isFinite(s.penWidth) ||
     s.penWidth < 0.5 ||

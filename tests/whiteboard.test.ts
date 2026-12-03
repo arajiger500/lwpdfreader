@@ -9,6 +9,7 @@ import { InkFilter } from '../src/lib/ink-filter';
 import { applyInkChange, loadPageInk } from '../src/lib/ink-storage';
 import type { Stroke } from '../src/lib/ink-types';
 import { database, importDocument, migrateDatabase, removeDocument } from '../src/lib/storage';
+import { mergeBoards } from '../src/lib/whiteboard-merge';
 import { defaultProgress } from '../src/lib/types';
 import {
   attachBoard,
@@ -178,4 +179,46 @@ it('limits stabilization lag, smooths pressure and preserves the stroke endpoint
   const off = new InkFilter('off', 1000, 600);
   off.sample(start, 0);
   expect(off.sample(next, 8)).toEqual(next);
+});
+
+it('restores a scoped merge over an older backup without dropping links in a different PDF', async () => {
+  const target = await create();
+  const source = await attachBoard(other, location, { title: 'Other board' });
+  for (const item of [target.board, source.board]) {
+    const ink = stroke(item.id, item.id);
+    await applyInkChange({ documentId: ink.documentId, page: 1, before: [], after: [ink] });
+  }
+  const original = await exportBackup();
+  await mergeBoards(target.board.id, source.board.id);
+  expect((await documentAnchors(other))[0]).toMatchObject({
+    id: source.anchor.id,
+    boardId: target.board.id,
+  });
+  const merged = await exportBackup(documentId);
+  expect(merged.strokes).toHaveLength(2);
+  expect(merged.strokes.map((s) => s.documentId)).toEqual([
+    boardInkId(target.board.id),
+    boardInkId(target.board.id),
+  ]);
+  expect(merged.strokes[1].points[0].x).toBeGreaterThan(merged.strokes[0].points[0].x);
+  expect(merged.whiteboards).toContainEqual(
+    expect.objectContaining({
+      id: source.board.id,
+      deleted: true,
+      mergedInto: target.board.id,
+    }),
+  );
+
+  const db = await database();
+  for (const key of ['whiteboards', 'boardAnchors', 'ink', 'inkDeleted'] as const)
+    await db.clear(key);
+  await importBackup(original);
+  await importBackup(merged);
+  await importBackup(original);
+  expect(await listBoards()).toMatchObject([{ id: target.board.id }]);
+  expect(await documentAnchors(other)).toMatchObject([
+    { id: source.anchor.id, boardId: target.board.id },
+  ]);
+  expect(await loadPageInk(boardInkId(target.board.id), 1)).toHaveLength(2);
+  expect(await loadPageInk(boardInkId(source.board.id), 1)).toHaveLength(0);
 });

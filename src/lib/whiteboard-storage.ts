@@ -22,6 +22,7 @@ export interface Whiteboard {
   view?: BoardView;
   updatedAt: number;
   deleted: boolean;
+  mergedInto?: string;
 }
 export interface BoardAnchor {
   id: string;
@@ -158,7 +159,19 @@ export function boardTombstone(board: Whiteboard): Whiteboard {
     background: 'blank',
     updatedAt: board.updatedAt,
     deleted: true,
+    ...(board.mergedInto ? { mergedInto: board.mergedInto } : {}),
   };
+}
+
+export function resolveBoardId(id: string, boards: ReadonlyMap<string, Whiteboard>) {
+  const visited = new Set<string>();
+  for (;;) {
+    const target = boards.get(id)?.mergedInto;
+    if (!target) return id;
+    if (visited.has(id)) throw new Error('Whiteboard merge links contain a cycle.');
+    visited.add(id);
+    id = target;
+  }
 }
 
 export async function deleteBoard(id: string) {
