@@ -13,10 +13,12 @@
   import {
     inkPoint,
     centerPath,
+    roundedStrokePath,
     penOutline,
     groupStrokes,
     type InkViewport,
   } from '../lib/ink-geometry';
+  import { lassoRoots } from '../lib/ink-selection';
   import InkStroke from './InkStroke.svelte';
   let {
     session,
@@ -37,6 +39,8 @@
     visibleStrokes?: (strokes: Stroke[]) => Stroke[];
     eraserStrokes?: (strokes: Stroke[], whole: boolean) => Stroke[];
   } = $props();
+  const lassoSelection = $derived(session.selection);
+  const placingInk = $derived(session.placingInk);
   let pageData = $state.raw<InkPageState>({ strokes: [], loaded: false, error: null });
   let preview = $state.raw<Stroke[] | null>(null);
   let svg: SVGSVGElement,
@@ -46,7 +50,8 @@
     markerDot: SVGCircleElement,
     path: SVGPathElement,
     dot: SVGCircleElement,
-    cursor: SVGCircleElement;
+    cursor: SVGCircleElement,
+    lassoDraft: SVGPathElement;
   let pointer: number | null = null,
     pointerType = '',
     points: InkPoint[] = [],
@@ -66,14 +71,23 @@
     beganBounds: DOMRect;
   let capturedViewport: InkViewport, capturedBox: number[];
   let filter: InkFilter;
+  let sampleWidth = 0;
+  let sampleHeight = 0;
+  let placing = false;
+  let selectionStep = 3;
+  let selectionDragged = false;
+  let variablePressure = false;
   let touchFragments: Stroke[] = [];
   const candidates = $derived(visibleStrokes ? visibleStrokes(pageData.strokes) : pageData.strokes);
   const groups = $derived(groupStrokes(preview ?? candidates));
   const transform = $derived(`matrix(${viewport.transform.join(' ')})`);
+  const selectedRoots = $derived(
+    settings.tool === 'lasso' && $lassoSelection?.page === page ? $lassoSelection.roots : null,
+  );
   const enabled = $derived(writingTool(settings.tool));
   onMount(() => {
     const off = session.subscribePage(page, (value) => (pageData = value));
-    const finishEvent = () => finish(pointerType === 'touch');
+    const finishEvent = () => finish(pointerType === 'touch' || capturedSettings?.tool === 'lasso');
     const cancelTouch = () => {
       if (pointerType === 'touch') finish(true);
     };
@@ -85,6 +99,7 @@
     document.addEventListener('visibilitychange', visibility);
     window.addEventListener('pagehide', finishEvent);
     return () => {
+      if ($lassoSelection?.page === page) lassoSelection.set(null);
       off();
       svg.removeEventListener('ink-cancel-touch', cancelTouch);
       document.removeEventListener('ink-finish', finishEvent);
@@ -93,7 +108,7 @@
     };
   });
   onDestroy(() => {
-    finish(pointerType === 'touch');
+    finish(pointerType === 'touch' || capturedSettings?.tool === 'lasso');
     cancelAnimationFrame(frame);
     erase?.free();
   });
@@ -104,21 +119,28 @@
     return () => {
       void v;
       void tool;
-      finish(pointerType === 'touch');
+      finish(pointerType === 'touch' || capturedSettings?.tool === 'lasso');
     };
   });
   function point(e: PointerEvent): InkPoint {
+    const rawPressure =
+      e.pointerType === 'pen' && e.pressure > 0 && e.pressure <= 1 ? e.pressure : null;
+    const brush = capturedSettings.tool === 'pen' ? capturedSettings.penBrush : 'ballpoint';
     const pressure =
-      e.pointerType === 'pen' && e.pressure > 0 && e.pressure <= 1
-        ? e.pressure
-        : (points.at(-1)?.pressure ?? null);
+      brush === 'ballpoint'
+        ? null
+        : rawPressure === null
+          ? (points.at(-1)?.pressure ?? null)
+          : brush === 'brush'
+            ? rawPressure * rawPressure
+            : rawPressure;
     return inkPoint(e.clientX, e.clientY, beganBounds, capturedViewport, capturedBox, pressure);
   }
   function down(e: PointerEvent) {
     if (!enabled || pointer !== null || e.button !== 0) return;
     if (
       e.pointerType === 'touch' &&
-      (!settings.fingerDrawing ||
+      ((!settings.fingerDrawing && !(settings.tool === 'lasso' && $placingInk)) ||
         session.penActive ||
         performance.now() - session.penFinishedAt < 450)
     )
@@ -145,20 +167,32 @@
     capturedBox = [...box];
     beganBounds = svg.getBoundingClientRect();
     startTime = Math.max(Date.now(), (pageData.strokes.at(-1)?.createdAt ?? 0) + 1);
-    rootId = crypto.randomUUID();
-    strokeId = rootId;
+    if (settings.tool === 'lasso') {
+      lassoSelection.set(null);
+      placing = $placingInk;
+      selectionStep = 3;
+      selectionDragged = false;
+    } else {
+      rootId = crypto.randomUUID();
+      strokeId = rootId;
+    }
+    variablePressure = false;
     points = [];
     touchFragments = [];
     const [a, b, c, d] = viewport.transform;
+    sampleWidth = Math.hypot(a, b) * (box[2] - box[0]);
+    sampleHeight = Math.hypot(c, d) * (box[3] - box[1]);
     filter = new InkFilter(
-      settings.tool === 'eraser' ? 'off' : settings.stabilization,
-      Math.hypot(a, b) * (box[2] - box[0]),
-      Math.hypot(c, d) * (box[3] - box[1]),
+      settings.tool === 'eraser' || settings.tool === 'lasso' ? 'off' : settings.stabilization,
+      sampleWidth,
+      sampleHeight,
     );
     if (e.pointerType === 'pen') session.penActive = true;
     try {
       svg.setPointerCapture(e.pointerId);
-      points.push(filter.sample(point(e), e.timeStamp));
+      const first = filter.sample(point(e), e.timeStamp);
+      variablePressure = first.pressure !== null;
+      points.push(first);
       if (e.pointerType !== 'touch') {
         startErase();
         schedule();
@@ -191,7 +225,11 @@
     e.preventDefault();
     e.stopPropagation();
     if (session.failed) {
-      finish(false);
+      finish(capturedSettings.tool === 'lasso');
+      return;
+    }
+    if (capturedSettings.tool === 'lasso') {
+      sampleSelection(e);
       return;
     }
     const events = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [];
@@ -201,6 +239,7 @@
       if (Math.hypot((p.x - last.x) * (box[2] - box[0]), (p.y - last.y) * (box[3] - box[1])) < 0.08)
         continue;
       points.push(p);
+      variablePressure ||= p.pressure !== null;
       if (capturedSettings.tool === 'eraser') {
         if (erase) eraseBatch.push(p);
         else {
@@ -221,6 +260,20 @@
     }
     if (points.length > 1) schedule();
   }
+  function sampleSelection(e: PointerEvent) {
+    const p = point(e);
+    const last = points.at(-1)!;
+    if (Math.hypot((p.x - last.x) * sampleWidth, (p.y - last.y) * sampleHeight) < selectionStep)
+      return;
+    selectionDragged = true;
+    if (placing) return;
+    points.push(p);
+    if (points.length === 512) {
+      points = points.filter((_, index) => index % 2 === 0 || index === 511);
+      selectionStep *= 2;
+    }
+    schedule();
+  }
   function schedule() {
     if (!frame) frame = requestAnimationFrame(paint);
   }
@@ -231,6 +284,10 @@
       h = capturedBox[3] - capturedBox[1],
       x = capturedBox[0],
       y = capturedBox[1];
+    if (capturedSettings.tool === 'lasso') {
+      if (!placing) lassoDraft.setAttribute('d', centerPath(points, w, h, x, y));
+      return;
+    }
     if (erase) {
       if (eraseBatch.length) {
         const batch = eraseBatch;
@@ -277,11 +334,11 @@
     const targetDot = capturedSettings.tool === 'marker' ? markerDot : dot;
     targetDraft.setAttribute('opacity', capturedSettings.tool === 'marker' ? '.28' : '1');
 
-    const pressure = capturedSettings.tool === 'pen' && pointerType === 'pen';
+    const pressure = variablePressure;
     const draw = (node: SVGPathElement, samples: InkPoint[]) => {
       node.setAttribute(
         'd',
-        pressure ? penOutline(samples, w, h, width, x, y) : centerPath(samples, w, h, x, y),
+        pressure ? penOutline(samples, w, h, width, x, y) : roundedStrokePath(samples, w, h, x, y),
       );
       node.setAttribute('fill', pressure ? color : 'none');
       node.setAttribute('stroke', pressure ? 'none' : color);
@@ -313,7 +370,21 @@
     const id = pointer;
     const tail = points.at(-1)!;
     try {
-      if (!(cancelled && pointerType === 'touch')) {
+      if (capturedSettings.tool === 'lasso') {
+        if (!cancelled) {
+          if (placing && !selectionDragged)
+            session.pasteSelection(
+              page,
+              tail,
+              capturedBox[2] - capturedBox[0],
+              capturedBox[3] - capturedBox[1],
+            );
+          if (!placing && points.length >= 3) {
+            const roots = lassoRoots(points, candidates);
+            lassoSelection.set(roots.size ? { page, polygon: points, roots } : null);
+          }
+        }
+      } else if (!(cancelled && pointerType === 'touch')) {
         startErase();
         paint();
         if (erase) {
@@ -330,8 +401,6 @@
           );
           session.commit({ documentId: session.documentId, page, before, after }, true);
         } else if (points.length) {
-          const variable =
-            pointerType === 'pen' && points.some((p) => p.pressure !== null && p.pressure !== 0.5);
           const kind = capturedSettings.tool === 'marker' ? 'marker' : 'pen';
           const stroke: Stroke = {
             version: 1,
@@ -347,7 +416,7 @@
             opacity: kind === 'marker' ? 0.28 : 1,
             pageWidth: capturedBox[2] - capturedBox[0],
             pageHeight: capturedBox[3] - capturedBox[1],
-            points: points.map((p) => ({ ...p, pressure: variable ? p.pressure : null })),
+            points,
             createdAt: startTime,
             updatedAt: Math.max(Date.now(), startTime),
           };
@@ -385,6 +454,7 @@
         liveChunks.length = 0;
       }
       renderedPoints = 0;
+      lassoDraft?.setAttribute('d', '');
       path?.setAttribute('d', '');
       markerPath?.setAttribute('d', '');
       if (markerDot) markerDot.style.display = 'none';
@@ -393,6 +463,7 @@
       if (continuing && !session.failed) {
         pointer = id;
         points = [tail];
+        variablePressure = tail.pressure !== null;
         strokeId = crypto.randomUUID();
         return;
       }
@@ -419,7 +490,11 @@
     {#each groups.filter((g) => g.kind === 'marker') as group (group.rootId)}<g
         opacity={group.opacity}
         data-ink-kind="marker"
-        >{#each group.strokes as stroke (stroke.id)}<InkStroke {stroke} {box} />{/each}</g
+        >{#each group.strokes as stroke (stroke.id)}<InkStroke
+            {stroke}
+            {box}
+            selected={selectedRoots?.has(stroke.rootId) ?? false}
+          />{/each}</g
       >{/each}
     <g bind:this={markerDraft}
       ><path bind:this={markerPath} stroke-linecap="round" stroke-linejoin="round" /><circle
@@ -443,10 +518,17 @@
   onpointerup={(e) => {
     if (pointer === e.pointerId) {
       e.stopPropagation();
+      if (capturedSettings.tool === 'lasso') {
+        sampleSelection(e);
+        if (placing && !selectionDragged) points[0] = point(e);
+        finish(false);
+        return;
+      }
       const end = filter.sample(point(e), e.timeStamp, true),
         last = points.at(-1)!;
       if (Math.hypot(end.x - last.x, end.y - last.y) > 1e-6) {
         points.push(end);
+        variablePressure ||= end.pressure !== null;
         if (erase) eraseBatch.push(end);
       }
       finish(false);
@@ -463,7 +545,11 @@
     {#each groups.filter((g) => g.kind === 'pen') as group (group.rootId)}<g
         opacity={group.opacity}
         data-ink-kind={group.kind}
-        >{#each group.strokes as stroke (stroke.id)}<InkStroke {stroke} {box} />{/each}</g
+        >{#each group.strokes as stroke (stroke.id)}<InkStroke
+            {stroke}
+            {box}
+            selected={selectedRoots?.has(stroke.rootId) ?? false}
+          />{/each}</g
       >{/each}
     <g bind:this={draft}
       ><path bind:this={path} stroke-linecap="round" stroke-linejoin="round" /><circle
@@ -471,6 +557,15 @@
         style="display:none"
       /></g
     >
+    {#if settings.tool === 'lasso' && $lassoSelection?.page === page}
+      <path
+        class="lasso-outline lasso-complete"
+        d={centerPath($lassoSelection.polygon, box[2] - box[0], box[3] - box[1], box[0], box[1]) +
+          ' Z'}
+        vector-effect="non-scaling-stroke"
+      />
+    {/if}
+    <path class="lasso-outline" bind:this={lassoDraft} vector-effect="non-scaling-stroke" />
     <circle
       bind:this={cursor}
       fill="#ffffff44"

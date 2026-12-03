@@ -39,6 +39,7 @@
   } = $props();
   const inkSession = untrack(() => new InkSession(doc.id, onError));
   const inkStatus = inkSession.status;
+  const inkClipboard = inkSession.clipboard;
   let inkSettings = $state<InkSettings>(defaultInkSettings());
   let settingsTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingSettings: InkSettings | undefined;
@@ -529,6 +530,7 @@
   </main>
   {#if !focus}
     <InkToolbar
+      session={inkSession}
       settings={inkSettings}
       status={$inkStatus}
       onChange={changeInk}
@@ -572,6 +574,7 @@
     initial={opened.board}
     anchor={opened.anchor}
     preferences={inkSettings}
+    clipboard={inkClipboard}
     onChange={changeInk}
     {onError}
     onClose={() => {

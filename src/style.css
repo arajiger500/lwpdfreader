@@ -1355,15 +1355,19 @@ a {
   transform: translateX(-50%);
   z-index: 25;
   max-width: 98vw;
+  display: grid;
+  justify-items: center;
+  gap: 6px;
 }
 .ink-toolbar {
   display: flex;
   align-items: center;
   background: var(--bg);
   border: 1px solid var(--line);
-  border-radius: 13px;
+  border-radius: 16px;
   padding: 5px;
   box-shadow: 0 4px 20px #0002;
+  order: 1;
   gap: 1px;
 }
 .ink-toolbar button {
@@ -1379,12 +1383,6 @@ a {
   color: var(--accent);
   background: var(--hover);
   box-shadow: inset 0 0 0 1px var(--accent);
-}
-.current-ink-color {
-  width: 19px;
-  height: 19px;
-  border-radius: 50%;
-  border: 1px solid #8885;
 }
 .ink-save-indicator {
   position: absolute;
@@ -1419,6 +1417,8 @@ a {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  max-height: min(450px, 48dvh);
+  overflow: auto;
 }
 .ink-options label {
   font-size: 11px;
@@ -1451,11 +1451,6 @@ a {
   width: 19px;
   height: 19px;
   accent-color: var(--accent);
-}
-.ink-options p {
-  font-size: 10px;
-  line-height: 1.6;
-  color: var(--muted);
 }
 .ink-palette {
   display: flex;
@@ -1671,4 +1666,131 @@ a {
 }
 .board-content.dotted {
   background-image: radial-gradient(#74948688 1px, transparent 1.4px);
+}
+
+.ink-quick-settings {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: 0 3px 16px #0002;
+}
+.ink-quick-settings select {
+  min-height: 44px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--paper);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+.ink-quick-settings .ink-palette {
+  gap: 0;
+}
+.ink-quick-settings .ink-palette button {
+  width: 34px;
+}
+.ink-quick-settings .ink-palette button::after {
+  inset: 12px 7px;
+}
+.ink-widths {
+  display: flex;
+  padding-inline-start: 4px;
+  border-inline-start: 1px solid var(--line);
+}
+.ink-widths button,
+.lasso-actions button {
+  min-height: 44px;
+  min-width: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border-radius: 8px;
+}
+.ink-widths button[aria-pressed='true'] {
+  background: var(--hover);
+  color: var(--accent);
+}
+.ink-widths button span {
+  width: var(--tip-size);
+  height: var(--tip-size);
+  border-radius: 50%;
+  background: currentColor;
+}
+.lasso-actions {
+  padding-inline: 10px;
+  font-size: 13px;
+}
+.lasso-actions button {
+  padding-inline: 9px;
+}
+.lasso-outline {
+  fill: none;
+  stroke: #216ece;
+  stroke-width: 1.7px;
+  stroke-dasharray: 5 4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+[data-lasso-selected] {
+  filter: drop-shadow(0 0 1px #3280ed);
+}
+.lasso-complete {
+  fill: #3888f21c;
+}
+@media (max-width: 450px) {
+  .ink-quick-settings {
+    width: min(355px, 96vw);
+    gap: 1px 4px;
+    padding-inline: 4px;
+  }
+  .ink-widths button {
+    min-width: 30px;
+  }
+  .ink-quick-settings .ink-palette button {
+    width: 31px;
+  }
+  .ink-quick-settings .ink-palette button::after {
+    inset-inline: 5px;
+  }
+}
+
+.board-merge {
+  position: absolute;
+  z-index: 30;
+  top: 58px;
+  right: 8px;
+  width: min(365px, calc(100% - 16px));
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+}
+.board-merge label {
+  display: grid;
+  gap: 8px;
+  font-weight: 600;
+}
+.board-merge button,
+.board-merge select {
+  min-height: 44px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--text);
+}
+.board-merge p {
+  margin-block: 12px;
+  color: var(--muted);
 }
