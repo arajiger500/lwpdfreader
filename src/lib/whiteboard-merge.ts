@@ -1,4 +1,4 @@
-import { cloneInk, inkBounds } from './ink-selection';
+import { cloneInk, fitsInkPage, inkBounds } from './ink-selection';
 import { abort, database } from './storage';
 import { BOARD_SIZE, boardInkId, boardTombstone } from './whiteboard-storage';
 
@@ -26,6 +26,9 @@ export async function mergeBoards(targetId: string, sourceId: string) {
       anchors.index('by-board').getAll(sourceId),
       erased.index('by-document').getAllKeys(sourceInkId),
     ]);
+
+    if (!fitsInkPage(current, incoming))
+      throw new Error('The combined handwriting exceeds the whiteboard capacity.');
 
     const time = Math.max(Date.now(), target.updatedAt + 1, source.updatedAt + 1);
     let offset = { x: 0, y: 0 };

@@ -1,6 +1,6 @@
 import { get, writable, type Subscriber } from 'svelte/store';
 import { loadPageInk, applyInkChange } from './ink-storage';
-import { pasteInk } from './ink-selection';
+import { fitsInkPage, pasteInk } from './ink-selection';
 import { strokeOrder, type InkChange, type InkPoint, type Stroke } from './ink-types';
 export interface InkPageState {
   strokes: Stroke[];
@@ -288,7 +288,10 @@ export class InkSession {
   pasteSelection(page: number, at: InkPoint, pageWidth: number, pageHeight: number) {
     const copied = get(this.clipboard);
     if (!copied.length || this.inputBlocked) return;
-    const start = Math.max(Date.now(), (this.page(page).state.strokes.at(-1)?.createdAt ?? 0) + 1);
+    const current = this.page(page).state.strokes;
+    if (!fitsInkPage(current, copied))
+      throw new Error('The pasted handwriting exceeds the page capacity.');
+    const start = Math.max(Date.now(), (current.at(-1)?.createdAt ?? 0) + 1);
     const after = pasteInk(
       copied,
       { documentId: this.documentId, page, pageWidth, pageHeight },
@@ -300,6 +303,7 @@ export class InkSession {
   }
   async refreshPage(n: number) {
     const page = this.page(n);
+    await page.loading;
     page.state = { ...page.state, loaded: false };
     page.store.set(page.state);
     await this.load(n);

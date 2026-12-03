@@ -167,3 +167,12 @@ export function pasteInk(
     start,
   );
 }
+
+/** The stored page must fit the stroke count and point budget accepted by the vector core. */
+export function fitsInkPage(current: Stroke[], incoming: Stroke[]) {
+  const pointCount = (strokes: Stroke[]) => strokes.reduce((sum, s) => sum + s.points.length, 0);
+  return (
+    current.length + incoming.length <= 100_000 &&
+    pointCount(current) + pointCount(incoming) <= 2_000_000
+  );
+}
