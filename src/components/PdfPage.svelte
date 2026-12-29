@@ -5,7 +5,7 @@
   import type { PageViewport, TextLayer } from 'pdfjs-dist';
   import type { Annotation, Rect } from '../lib/types';
   import type { RenderQueue } from '../lib/renderQueue';
-  import { normalizedToScreen, screenToNormalized } from '../lib/geometry';
+  import { normalizedToScreen, screenToNormalized, textRects } from '../lib/geometry';
   import type { InkSession } from '../lib/inkSession.svelte';
   import { type Match, rangeForMatch } from '../lib/find';
   let {
@@ -61,7 +61,7 @@
     }
     const range = rangeForMatch(text, match);
     const b = host.getBoundingClientRect();
-    matchRects = Array.from(range?.getClientRects() ?? [])
+    matchRects = (range ? textRects(range) : [])
       .filter((r) => r.width > 0 && r.height > 0)
       .map((r) => ({
         left: r.left - b.left,
