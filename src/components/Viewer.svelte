@@ -8,7 +8,11 @@
   import { RenderQueue } from '../lib/renderQueue';
   import { offsets, pageAt, visiblePages, type Size } from '../lib/virtual';
   import { selectionRects } from '../lib/geometry';
+  import type { InkSession } from '../lib/inkSession.svelte';
+  import { type Match } from '../lib/find';
   let {
+    match,
+    ink,
     pdf,
     initial,
     annotations,
@@ -22,6 +26,8 @@
     onError,
     onMessage,
   }: {
+    match: Match | null;
+    ink: InkSession;
     pdf: PDFDocumentProxy;
     initial: Progress;
     annotations: Annotation[];
@@ -43,14 +49,32 @@
   let fallback = $state<Size>({ width: 612, height: 792 });
   let measured = $state.raw(new Map<number, Size>());
   let initialized = $state(false);
-  let index = $state<AnnotationIndex>();
+  // Reuse validated objects instead of serializing all notes again on every edit.
+  const byPage = $derived.by(() => {
+    const groups = new Map<number, Annotation[]>();
+    for (const a of annotations) {
+      if (a.kind !== 'highlight') continue;
+      const group = groups.get(a.page);
+      if (group) group.push(a);
+      else groups.set(a.page, [a]);
+    }
+    return groups;
+  });
   let current = $state(untrack(() => initial.page));
-  let lastScroll = 0;
+
   let scrollFrame = 0;
   let selectionTimer: ReturnType<typeof setTimeout>;
   let adjusting = false;
   let mounted = true;
   let navigation = 0;
+  let jumping = $state(false);
+  let prefetchDelay = 120;
+  let prefetchTimer: ReturnType<typeof setTimeout>;
+  // Let the target render before decoding offscreen neighbours on distant jumps.
+  function resumePrefetch() {
+    clearTimeout(prefetchTimer);
+    prefetchTimer = setTimeout(() => (jumping = false), prefetchDelay);
+  }
   const queue = new RenderQueue();
   const registry = new Map<number, { el: HTMLElement; viewport: PageViewport; box: number[] }>();
   function pageScale(size: Size) {
@@ -66,7 +90,7 @@
   const pages = $derived(
     settings.mode === 'single'
       ? [current]
-      : visiblePages(tops, scrollTop, height).sort(
+      : visiblePages(tops, scrollTop, height, jumping ? 0 : 1).sort(
           (a, b) => Math.abs(a - current) - Math.abs(b - current),
         ),
   );
@@ -79,14 +103,17 @@
       }),
     ),
   );
-  $effect(() => {
-    const next = new AnnotationIndex(JSON.stringify(annotations));
-    index = next;
-    return () => next.free();
-  });
   export async function goTo(n: number, offset = 0) {
     const request = ++navigation;
     const target = Math.max(1, Math.min(pdf.numPages, Math.round(n)));
+    if (settings.mode === 'continuous' && !registry.has(target)) {
+      // Rapid long-distance navigation is unlikely to need the pages on either side.
+      prefetchDelay = Math.abs(current - target) > 1 ? 350 : 120;
+      jumping = true;
+      clearTimeout(prefetchTimer);
+      // Even a damaged page must not permanently suppress the buffer.
+      prefetchTimer = setTimeout(() => (jumping = false), 2000);
+    }
     current = target;
     settings.offset = offset;
     adjusting = true;
@@ -129,12 +156,9 @@
     if (scrollFrame) return;
     scrollFrame = requestAnimationFrame(() => {
       scrollFrame = 0;
-      const now = performance.now();
-      if (now - lastScroll < 60) {
-        setTimeout(scroll, 60);
-        return;
-      }
-      lastScroll = now;
+      if (!mounted || adjusting) return;
+      if (scrollTop === scroller.scrollTop) return;
+      jumping = false;
       scrollTop = scroller.scrollTop;
       report();
     });
@@ -158,13 +182,21 @@
     adjusting = false;
   }
   function hit(n: number, x: number, y: number) {
-    const hits: Annotation[] = JSON.parse(index?.hit_test(n, x, y) ?? '[]');
-    const a = hits[hits.length - 1];
-    if (a) onSelect(a);
+    const items = byPage.get(n);
+    if (!items) return;
+    const index = new AnnotationIndex(JSON.stringify(items));
+    try {
+      const hits: Annotation[] = JSON.parse(index.hit_test(n, x, y));
+      if (hits.length) onSelect(hits[hits.length - 1]);
+    } finally {
+      index.free();
+    }
   }
   function ready(n: number, el: HTMLElement | null, viewport?: PageViewport, box?: number[]) {
-    if (el && viewport && box) registry.set(n, { el, viewport, box });
-    else registry.delete(n);
+    if (el && viewport && box) {
+      registry.set(n, { el, viewport, box });
+      if (n === current && jumping) resumePrefetch();
+    } else registry.delete(n);
   }
   function selection() {
     clearTimeout(selectionTimer);
@@ -249,6 +281,7 @@
       mounted = false;
       ro.disconnect();
       clearTimeout(selectionTimer);
+      clearTimeout(prefetchTimer);
       cancelAnimationFrame(scrollFrame);
       document.removeEventListener('selectionchange', selection);
       window.removeEventListener('keydown', keys);
@@ -278,6 +311,8 @@
       {#each pages as n (n)}
         {@const dim = measured.get(n) ?? fallback}
         <PdfPage
+          match={match?.page === n ? match : null}
+          {ink}
           {pdf}
           page={n}
           scale={pageScale(dim)}
@@ -285,7 +320,7 @@
           top={settings.mode === 'single' ? 10 : tops[n - 1] + 10}
           width={(settings.rotation % 180 ? dim.height : dim.width) * pageScale(dim)}
           height={(settings.rotation % 180 ? dim.width : dim.height) * pageScale(dim)}
-          annotations={index ? JSON.parse(index.page(n)) : []}
+          annotations={byPage.get(n) ?? []}
           {queue}
           priority={Math.abs(n - current)}
           {regionMode}

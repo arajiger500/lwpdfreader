@@ -1,6 +1,14 @@
 <script lang="ts">
   let { name, size = 20 }: { name: string; size?: number } = $props();
   const paths: Record<string, string> = {
+    ruler: 'M3 16 16 3l5 5L8 21z M7 12l2 2 M11 8l2 2 M15 4l2 2',
+    touch: 'M8 6a4 4 0 0 1 8 0 M10 13V6a2 2 0 0 1 4 0v5l5 1q2 1 1 4l-1 5H9l-5-6q-1-3 2-2l4 2',
+    pen: 'M4 16 16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1z M14 6l4 4 M4 16l4 4',
+    marker: 'M5 14 15 4l5 5-10 10H5z M8 11l5 5 M4 21h16',
+    eraser: 'M3 14 13 4a2 2 0 0 1 3 0l5 5-12 12H8l-5-5a1.5 1.5 0 0 1 0-2z M8 9l7 7 M9 21h12',
+    hand: 'M7 12V6a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-6a1.5 1.5 0 0 1 3 0v6-4a1.5 1.5 0 0 1 3 0v7q0 7-6 7h-2q-3 0-5-3l-3-5q-1-3 2-2l2 2z',
+    undo: 'M9 5 3 11l6 6M3 11h11q7 0 7 8',
+    redo: 'M15 5l6 6-6 6M21 11H10q-7 0-7 8',
     book: 'M4 4h6a3 3 0 0 1 3 3v14a4 4 0 0 0-4-2H4z M20 4h-4a3 3 0 0 0-3 3v14a4 4 0 0 1 4-2h3z',
     plus: 'M12 5v14 M5 12h14',
     back: 'm14 6-6 6 6 6',

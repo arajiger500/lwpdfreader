@@ -1,4 +1,5 @@
-import type { Backup, DocumentMeta, Progress } from './types';
+import { validStroke } from './ink';
+import { papers, type Backup, type DocumentMeta, type Progress } from './types';
 import { validateAnnotations } from './core';
 import { database } from './storage';
 function fail(): never {
@@ -26,7 +27,8 @@ export function validateBackup(raw: unknown): Backup {
   const b = raw as Backup;
   if (
     b.format !== 'LWPDFReader' ||
-    b.version !== 1 ||
+    (b.version !== 1 && b.version !== 2) ||
+    (b.version === 1 ? b.ink !== undefined : !Array.isArray(b.ink)) ||
     !Number.isSafeInteger(b.exportedAt) ||
     !Array.isArray(b.documents) ||
     b.documents.length > 10000 ||
@@ -50,17 +52,36 @@ export function validateBackup(raw: unknown): Backup {
       !Number.isSafeInteger(d.addedAt) ||
       !Number.isSafeInteger(d.lastOpened) ||
       typeof d.available !== 'boolean' ||
+      (d.notebook !== undefined &&
+        (b.version !== 2 ||
+          !d.notebook ||
+          d.notebook.version !== 1 ||
+          !papers.includes(d.notebook.paper) ||
+          typeof d.notebook.seed !== 'string' ||
+          !/^[a-f0-9-]{36}$/.test(d.notebook.seed) ||
+          d.pageCount > 200)) ||
       !validProgress(d.progress, d.pageCount)
     )
       fail();
     docs.set(d.id, d);
+  }
+  const seen = new Set<string>();
+  for (const s of b.ink ?? []) {
+    if (
+      !validStroke(s) ||
+      !docs.has(s.documentId) ||
+      s.page > docs.get(s.documentId)!.pageCount ||
+      seen.has(s.id)
+    )
+      fail();
+    seen.add(s.id);
   }
   const annotations = validateAnnotations(b.annotations);
   for (const a of annotations)
     if (!docs.has(a.documentId) || a.page > docs.get(a.documentId)!.pageCount) fail();
   return {
     format: 'LWPDFReader',
-    version: 1,
+    ...(b.version === 2 ? { version: 2 as const, ink: b.ink } : { version: 1 as const }),
     exportedAt: b.exportedAt,
     documents: b.documents,
     annotations,
@@ -68,17 +89,20 @@ export function validateBackup(raw: unknown): Backup {
 }
 export async function exportBackup(documentId?: string): Promise<Backup> {
   const db = await database();
-  const tx = db.transaction(['documents', 'annotations']);
+  const tx = db.transaction(['documents', 'annotations', 'ink']);
   const documents = (await tx.objectStore('documents').getAll()).filter(
     (d) => !documentId || d.id === documentId,
   );
   const annotations = documentId
     ? await tx.objectStore('annotations').index('by-document').getAll(documentId)
     : await tx.objectStore('annotations').getAll();
+  const ink = documentId
+    ? await tx.objectStore('ink').index('by-document').getAll(documentId)
+    : await tx.objectStore('ink').getAll();
   await tx.done;
   return validateBackup({
     format: 'LWPDFReader',
-    version: 1,
+    ...(ink.length || documents.some((d) => d.notebook) ? { version: 2, ink } : { version: 1 }),
     exportedAt: Date.now(),
     documents,
     annotations,
@@ -87,7 +111,7 @@ export async function exportBackup(documentId?: string): Promise<Backup> {
 export async function importBackup(raw: unknown) {
   const b = validateBackup(raw);
   const db = await database();
-  const tx = db.transaction(['documents', 'annotations'], 'readwrite');
+  const tx = db.transaction(['documents', 'annotations', 'ink'], 'readwrite');
   try {
     for (const d of b.documents) {
       const existing = await tx.objectStore('documents').get(d.id);
@@ -103,12 +127,32 @@ export async function importBackup(raw: unknown) {
           : { ...d, available: false },
       );
     }
-    for (const a of b.annotations) {
-      const old = await tx.objectStore('annotations').get(a.id);
-      if (old && old.documentId !== a.documentId)
-        throw new Error('Backup annotation identity conflicts with another document.');
-      if (!old || a.updatedAt > old.updatedAt) await tx.objectStore('annotations').put(a);
+    // Pipeline requests in bounded batches within the same atomic transaction.
+    const notes = tx.objectStore('annotations');
+    for (let i = 0; i < b.annotations.length; i += 256) {
+      const batch = b.annotations.slice(i, i + 256);
+      const existing = await Promise.all(batch.map((a) => notes.get(a.id)));
+      const changes = batch.filter((a, j) => {
+        const old = existing[j];
+        if (old && old.documentId !== a.documentId)
+          throw new Error('Backup annotation identity conflicts with another document.');
+        return !old || a.updatedAt > old.updatedAt;
+      });
+      await Promise.all(changes.map((a) => notes.put(a)));
     }
+    // Ink strokes are immutable. Re-importing the same backup is idempotent.
+    const ink = tx.objectStore('ink');
+    if (b.ink)
+      for (let i = 0; i < b.ink.length; i += 256) {
+        const batch = b.ink.slice(i, i + 256);
+        const index = ink.index('by-id');
+        const keys = await Promise.all(batch.map((s) => index.getKey(s.id)));
+        for (const [j, key] of keys.entries()) {
+          if (key && (key[0] !== batch[j].documentId || key[1] !== batch[j].page))
+            throw new Error('Backup drawing identity conflicts with another page.');
+        }
+        await Promise.all(batch.filter((_, j) => !keys[j]).map((s) => ink.add(s)));
+      }
     await tx.done;
   } catch (e) {
     try {
@@ -119,12 +163,10 @@ export async function importBackup(raw: unknown) {
     await tx.done.catch(() => {});
     throw e;
   }
-  return b.annotations.length;
+  return b.annotations.length + (b.ink?.length ?? 0);
 }
 export function downloadBackup(b: Backup, name: string) {
-  const url = URL.createObjectURL(
-    new Blob([JSON.stringify(b, null, 2)], { type: 'application/json' }),
-  );
+  const url = URL.createObjectURL(new Blob([JSON.stringify(b)], { type: 'application/json' }));
   const a = document.createElement('a');
   a.href = url;
   a.download = name + '.lwpdf.json';

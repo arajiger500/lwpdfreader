@@ -1,11 +1,16 @@
 <script lang="ts">
+  import InkLayer from './InkLayer.svelte';
   import { onDestroy, untrack } from 'svelte';
   import { pdfEngine, type PDFDocumentProxy, type PDFPageProxy, type RenderTask } from '../lib/pdf';
   import type { PageViewport, TextLayer } from 'pdfjs-dist';
   import type { Annotation, Rect } from '../lib/types';
   import type { RenderQueue } from '../lib/renderQueue';
   import { normalizedToScreen, screenToNormalized } from '../lib/geometry';
+  import type { InkSession } from '../lib/inkSession.svelte';
+  import { type Match, rangeForMatch } from '../lib/find';
   let {
+    match,
+    ink,
     pdf,
     page,
     scale,
@@ -23,6 +28,8 @@
     onHit,
     onRegion,
   }: {
+    match: Match | null;
+    ink: InkSession;
     pdf: PDFDocumentProxy;
     page: number;
     scale: number;
@@ -46,6 +53,27 @@
   let viewport = $state<PageViewport>();
   let box = $state<number[]>([]);
   let rendered = $state(false);
+  let matchRects = $state.raw<{ left: number; top: number; width: number; height: number }[]>([]);
+  $effect(() => {
+    if (!match || !rendered) {
+      matchRects = [];
+      return;
+    }
+    const range = rangeForMatch(text, match);
+    const b = host.getBoundingClientRect();
+    matchRects = Array.from(range?.getClientRects() ?? [])
+      .filter((r) => r.width > 0 && r.height > 0)
+      .map((r) => ({
+        left: r.left - b.left,
+        top: r.top - b.top,
+        width: r.width,
+        height: r.height,
+      }));
+    const frame = requestAnimationFrame(() =>
+      host.querySelector('.find-match')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
+    );
+    return () => cancelAnimationFrame(frame);
+  });
   let noText = $state(false);
   let failed = $state(false);
   let drag = $state<{ x: number; y: number; endX: number; endY: number }>();
@@ -88,17 +116,10 @@
           canvas.height = Math.max(1, Math.floor(v.height * ratio));
           canvas.style.width = v.width + 'px';
           canvas.style.height = v.height + 'px';
-          task = localPage.render({ canvas, viewport: v, transform: [ratio, 0, 0, ratio, 0, 0] });
-          task.onContinue = (continueRender: () => void) => {
-            requestAnimationFrame(() => {
-              if (!controller.signal.aborted) continueRender();
-            });
-          };
-          await task.promise;
-          if (controller.signal.aborted) return;
           text.replaceChildren();
           text.style.setProperty('--total-scale-factor', String(v.scale));
           const { TextLayer } = await pdfEngine();
+          if (controller.signal.aborted) return;
           layer = new TextLayer({
             textContentSource: localPage.streamTextContent(),
             container: text,
@@ -107,7 +128,9 @@
           // Set explicit unrotated layer dimensions; CSS round() is absent in older Safari.
           text.style.width = (v.rotation % 180 ? v.height : v.width) + 'px';
           text.style.height = (v.rotation % 180 ? v.width : v.height) + 'px';
-          await layer.render();
+          // Start text extraction during PDF.js's own animation-frame yields.
+          task = localPage.render({ canvas, viewport: v, transform: [ratio, 0, 0, ratio, 0, 0] });
+          await Promise.all([task.promise, layer.render()]);
           if (controller.signal.aborted) return;
           noText = layer.textContentItemsStr.every((s) => !s.trim());
           rendered = true;
@@ -123,6 +146,8 @@
       )
       .catch((e) => {
         if (!controller.signal.aborted) {
+          task?.cancel();
+          layer?.cancel();
           failed = true;
           onError(e);
         }
@@ -142,7 +167,8 @@
     pageProxy?.cleanup();
   });
   function click(e: MouseEvent) {
-    if (regionMode || !viewport || !window.getSelection()?.isCollapsed) return;
+    if (ink.tool !== 'hand' || regionMode || !viewport || !window.getSelection()?.isCollapsed)
+      return;
     const b = host.getBoundingClientRect();
     const [x, y] = viewport.convertToPdfPoint(e.clientX - b.left, e.clientY - b.top);
     const nx = (x - box[0]) / (box[2] - box[0]),
@@ -229,8 +255,19 @@
             style:height={s.height + 'px'}
           ></div>{/each}{/each}{/if}
   </div>
+  {#each matchRects as r}<div
+      class="find-match"
+      aria-hidden="true"
+      style:left={r.left + 'px'}
+      style:top={r.top + 'px'}
+      style:width={r.width + 'px'}
+      style:height={r.height + 'px'}
+    ></div>{/each}
   <div class="textLayer" bind:this={text}></div>
-  {#if noText}<div class="no-text">Image-only page · Use Region highlight to mark an area</div>{/if}
+  {#if rendered && viewport}<InkLayer {ink} {page} {viewport} {box} />{/if}
+  {#if noText && !ink.notebook && ink.tool === 'hand'}<div class="no-text">
+      Image-only page · Use Region highlight to mark an area
+    </div>{/if}
   {#if drag}<div
       class="region-draft"
       style:left={Math.min(drag.x, drag.endX) + 'px'}

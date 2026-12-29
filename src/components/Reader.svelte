@@ -2,10 +2,21 @@
   import { onMount, tick, untrack } from 'svelte';
   import type { Annotation, Color, DocumentMeta, Progress, Rect } from '../lib/types';
   import { colors, newAnnotation } from '../lib/types';
-  import { getAnnotations, saveAnnotation, deleteAnnotation, saveProgress } from '../lib/storage';
+  import { exportPdf } from '../lib/exportPdf';
+  import {
+    getFile,
+    getAnnotations,
+    saveAnnotation,
+    deleteAnnotation,
+    saveProgress,
+  } from '../lib/storage';
   import { getOutline, type OutlineEntry, type PDFDocumentProxy } from '../lib/pdf';
   import { exportBackup, downloadBackup } from '../lib/backup';
   import { ProgressWriter } from '../lib/progress';
+  import FindBar from './FindBar.svelte';
+  import type { Match } from '../lib/find';
+  import InkTools from './InkTools.svelte';
+  import { InkSession } from '../lib/inkSession.svelte';
   import Viewer from './Viewer.svelte';
   import Sidebar from './Sidebar.svelte';
   import Icon from './Icon.svelte';
@@ -25,11 +36,51 @@
     onTheme: () => void;
   } = $props();
   let viewer: Viewer;
+  let finding = $state(false);
+  let findBar = $state.raw<FindBar | undefined>(undefined);
+  let match = $state.raw<Match | null>(null);
+  let matchRequest = 0;
+  async function pick(hit: Match | null) {
+    const request = ++matchRequest;
+    match = null;
+    if (!hit) return;
+    await viewer.goTo(hit.page);
+    if (request === matchRequest) match = hit;
+  }
+  function toggleFind(open: boolean) {
+    if (open) {
+      focus = false;
+      draw(false);
+      findBar?.select();
+    } else {
+      void pick(null);
+    }
+    finding = open;
+  }
+  function shortcut(e: KeyboardEvent) {
+    if (viewerReady && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+      e.preventDefault();
+      toggleFind(true);
+    } else if (finding && e.key === 'Escape') toggleFind(false);
+  }
+  const ink = untrack(() => new InkSession(doc.id, onError, !!doc.notebook));
+  let drawing = $state(ink.notebook);
+  function draw(enabled: boolean) {
+    window.getSelection()?.removeAllRanges();
+    selection = null;
+    region = false;
+    drawing = enabled;
+    ink.tool = enabled ? 'pen' : 'hand';
+  }
+  function history(redo: boolean) {
+    const n = ink.history(redo);
+    if (n && n !== progress.page) void viewer.goTo(n);
+  }
   let sidebarView = $state.raw<Sidebar | undefined>(undefined);
   let viewerReady = $state(false);
   let pageEditing = $state(false);
   let progress = $state<Progress>(untrack(() => ({ ...doc.progress })));
-  let annotations = $state<Annotation[]>([]);
+  let annotations = $state.raw<Annotation[]>([]);
   let outline = $state<OutlineEntry[]>([]);
   let outlineLoading = $state(true);
   let sidebar = $state(false),
@@ -53,9 +104,10 @@
       onError(e);
     },
   );
-  const bookmarked = $derived(
-    annotations.some((a) => a.kind === 'bookmark' && a.page === progress.page),
+  const bookmarks = $derived(
+    new Map(annotations.filter((a) => a.kind === 'bookmark').map((a) => [a.page, a])),
   );
+  const bookmarked = $derived(bookmarks.has(progress.page));
   function report(p: Progress) {
     progress = p;
     if (!pageEditing) pageInput = String(p.page);
@@ -117,7 +169,7 @@
     }
   }
   async function bookmark() {
-    const existing = annotations.find((a) => a.kind === 'bookmark' && a.page === progress.page);
+    const existing = bookmarks.get(progress.page);
     if (existing) await remove(existing);
     else await persist(newAnnotation(doc.id, progress.page, 'bookmark'));
   }
@@ -135,9 +187,31 @@
       tell('Region highlight saved');
     }
   }
+  let exporting = $state.raw<AbortController>();
+  async function copyPdf() {
+    if (exporting) {
+      exporting.abort();
+      return;
+    }
+    const controller = new AbortController();
+    exporting = controller;
+    try {
+      if (sidebarView && !(await sidebarView.flushEditor())) return;
+      if (!(await ink.flush())) return;
+      const file = await getFile(doc.id);
+      if (!file) throw new Error('Original PDF missing.');
+      const snapshot = await exportBackup(doc.id);
+      await exportPdf(file, snapshot, doc.name, controller.signal);
+    } catch (e) {
+      if (!controller.signal.aborted) onError(e);
+    } finally {
+      exporting = undefined;
+    }
+  }
   async function backup() {
     try {
       if (sidebarView && !(await sidebarView.flushEditor())) return;
+      if (!(await ink.flush())) return;
       await writer.flush();
       downloadBackup(await exportBackup(doc.id), doc.name.replace(/\.pdf$/i, ''));
     } catch (e) {
@@ -147,6 +221,7 @@
   async function back() {
     try {
       if (sidebarView && !(await sidebarView.flushEditor())) return;
+      if (!(await ink.flush())) return;
       await writer.flush();
       await onBack();
     } catch (e) {
@@ -172,7 +247,10 @@
     setting({ fit: 'custom', zoom: Math.max(0.25, Math.min(4, progress.zoom + delta)) });
   }
   function visibility(e: Event) {
-    if (e.type === 'pagehide' || document.visibilityState === 'hidden') void writer.flush();
+    if (e.type === 'pagehide' || document.visibilityState === 'hidden') {
+      void writer.flush();
+      void ink.flush();
+    }
   }
   onMount(() => {
     let active = true;
@@ -196,6 +274,7 @@
     window.addEventListener('pagehide', visibility);
     return () => {
       active = false;
+      exporting?.abort();
       clearTimeout(outlineTimer);
       clearTimeout(messageTimer);
       void writer.flush();
@@ -205,13 +284,16 @@
   });
 </script>
 
+<svelte:window onkeydown={shortcut} />
 <div class="reader-shell" class:distraction-free={focus}>
   <header class="reader-header">
     <button class="icon-button" aria-label="Back to library" title="Library" onclick={back}
       ><Icon name="back" /></button
     >
     <div class="reader-title">
-      <strong>{doc.name.replace(/\.pdf$/i, '')}</strong><span>{saveState}</span>
+      <strong>{doc.name.replace(/\.pdf$/i, '')}</strong><span
+        >{ink.failed ? 'Drawing not saved' : ink.saving ? 'Saving drawing…' : saveState}</span
+      >
     </div>
     <div class="page-navigation">
       <button
@@ -248,6 +330,15 @@
     <span class="toolbar-divider"></span>
     <button
       class="icon-button"
+      disabled={!viewerReady}
+      aria-label="Find in PDF"
+      title="Find in PDF (Ctrl/⌘ F)"
+      class:active={finding}
+      aria-pressed={finding}
+      onclick={() => toggleFind(!finding)}><Icon name="search" /></button
+    >
+    <button
+      class="icon-button"
       class:active={bookmarked}
       aria-label={bookmarked ? 'Remove bookmark' : 'Bookmark page'}
       title="Bookmark page"
@@ -265,58 +356,75 @@
       }}><Icon name="sidebar" /></button
     >
   </header>
-  <div class="reader-tools">
-    <div class="tool-group">
-      <select
-        aria-label="Reading mode"
-        value={progress.mode}
-        onchange={(e) => setting({ mode: e.currentTarget.value as Progress['mode'] })}
-        ><option value="continuous">Continuous</option><option value="single">Single page</option
-        ></select
-      ><span class="toolbar-divider"></span><button
-        class="icon-button"
-        aria-label="Zoom out"
-        onclick={() => zoom(-0.25)}><Icon name="minus" size={17} /></button
-      ><select
-        aria-label="Page fit"
-        value={progress.fit}
-        onchange={(e) => setting({ fit: e.currentTarget.value as Progress['fit'] })}
-        ><option value="width">Fit width</option><option value="page">Fit page</option><option
-          value="custom">{Math.round(progress.zoom * 100)}%</option
-        ></select
-      ><button class="icon-button" aria-label="Zoom in" onclick={() => zoom(0.25)}
-        ><Icon name="plus" size={17} /></button
-      >
+  {#if finding}
+    <FindBar bind:this={findBar} {pdf} onPick={pick} onClose={() => toggleFind(false)} />
+  {:else if drawing}
+    <InkTools {ink} onDone={() => draw(false)} onHistory={history} />
+  {:else}
+    <div class="reader-tools">
+      <div class="tool-group">
+        <select
+          aria-label="Reading mode"
+          value={progress.mode}
+          onchange={(e) => setting({ mode: e.currentTarget.value as Progress['mode'] })}
+          ><option value="continuous">Continuous</option><option value="single">Single page</option
+          ></select
+        ><span class="toolbar-divider"></span><button
+          class="icon-button"
+          aria-label="Zoom out"
+          onclick={() => zoom(-0.25)}><Icon name="minus" size={17} /></button
+        ><select
+          aria-label="Page fit"
+          value={progress.fit}
+          onchange={(e) => setting({ fit: e.currentTarget.value as Progress['fit'] })}
+          ><option value="width">Fit width</option><option value="page">Fit page</option><option
+            value="custom">{Math.round(progress.zoom * 100)}%</option
+          ></select
+        ><button class="icon-button" aria-label="Zoom in" onclick={() => zoom(0.25)}
+          ><Icon name="plus" size={17} /></button
+        >
+      </div>
+      <div class="tool-group">
+        <button
+          class="tool-button draw-button"
+          aria-label="Draw"
+          title="Draw"
+          onclick={() => draw(true)}><Icon name="pen" size={18} /><span>Draw</span></button
+        >
+        <button class="tool-button" onclick={addNote} aria-label="Add page note"
+          ><Icon name="note" size={18} /><span>Page note</span></button
+        ><button
+          class="tool-button"
+          class:active={region}
+          onclick={() => {
+            region = !region;
+            if (region)
+              tell('Drag across a page to highlight a region. Turn this tool off to scroll.');
+          }}
+          aria-label="Region highlight"
+          aria-pressed={region}><Icon name="region" size={18} /><span>Region</span></button
+        ><button
+          class="icon-button optional-tool"
+          aria-label="Rotate clockwise"
+          onclick={() => setting({ rotation: (progress.rotation + 90) % 360 })}
+          ><Icon name="rotate" size={18} /></button
+        ><button class="icon-button optional-tool" aria-label="Toggle theme" onclick={onTheme}
+          ><Icon name={theme === 'dark' ? 'sun' : 'moon'} size={18} /></button
+        ><button class="icon-button" aria-label="Focus reading" onclick={() => (focus = true)}
+          ><Icon name="focus" size={18} /></button
+        >
+      </div>
     </div>
-    <div class="tool-group">
-      <button class="tool-button" onclick={addNote} aria-label="Add page note"
-        ><Icon name="note" size={18} /><span>Page note</span></button
-      ><button
-        class="tool-button"
-        class:active={region}
-        onclick={() => {
-          region = !region;
-          if (region)
-            tell('Drag across a page to highlight a region. Turn this tool off to scroll.');
-        }}
-        aria-label="Region highlight"
-        aria-pressed={region}><Icon name="region" size={18} /><span>Region</span></button
-      ><button
-        class="icon-button optional-tool"
-        aria-label="Rotate clockwise"
-        onclick={() => setting({ rotation: (progress.rotation + 90) % 360 })}
-        ><Icon name="rotate" size={18} /></button
-      ><button class="icon-button optional-tool" aria-label="Toggle theme" onclick={onTheme}
-        ><Icon name={theme === 'dark' ? 'sun' : 'moon'} size={18} /></button
-      ><button class="icon-button" aria-label="Focus reading" onclick={() => (focus = true)}
-        ><Icon name="focus" size={18} /></button
-      >
-    </div>
-  </div>
+  {/if}
+  {#if ink.failed}<button class="ink-retry" onclick={() => ink.flush()}
+      >Drawing not saved · Retry</button
+    >{/if}
   <main class="reader-main">
     <Viewer
       bind:this={viewer}
       {pdf}
+      {ink}
+      {match}
       initial={doc.progress}
       {annotations}
       regionMode={region}
@@ -345,6 +453,8 @@
           selected = null;
         }}
         onExport={backup}
+        onCopy={copyPdf}
+        exporting={!!exporting}
       />{/if}
   </main>
   {#if focus}<button class="exit-focus" onclick={() => (focus = false)}

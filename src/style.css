@@ -1321,3 +1321,61 @@ a {
   height: 44px;
   border-width: 9px;
 }
+.draw-button {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  font-weight: 600;
+  border-radius: 9px;
+}
+.ink-retry {
+  background: #a02c22;
+  color: white;
+  min-height: 40px;
+}
+.ink-retry:not(:disabled):hover {
+  background: #89291d;
+}
+@media (max-width: 800px) {
+  .reader-tools .tool-button span {
+    display: none;
+  }
+  .reader-tools {
+    padding-inline: 5px;
+    gap: 2px;
+  }
+}
+@media (max-width: 400px) {
+  .reader-tools select {
+    max-width: 70px;
+    padding-inline: 1px;
+  }
+  .reader-tools .tool-button {
+    padding-inline: 5px;
+  }
+  .reader-tools .toolbar-divider {
+    display: none;
+  }
+}
+.find-match {
+  position: absolute;
+  pointer-events: none;
+  background: #ffa51f94;
+  outline: 2px solid #d77806;
+  border-radius: 2px;
+  mix-blend-mode: multiply;
+  z-index: 1;
+  scroll-margin: 40px;
+}
+@media (max-width: 355px) {
+  .reader-title {
+    min-width: 0;
+  }
+  .reader-title span {
+    display: none;
+  }
+}
+.sidebar-export.pdf-copy {
+  font-weight: 600;
+  color: var(--accent);
+  padding-bottom: 0;
+}

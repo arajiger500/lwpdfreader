@@ -1,9 +1,12 @@
+import type { Stroke } from '../src/lib/ink';
 import 'fake-indexeddb/auto';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFile } from 'node:fs/promises';
 import init from '../src/wasm/lwpdf_core';
 import {
   database,
+  writeInk,
+  pageInk,
   importDocument,
   getAnnotations,
   saveAnnotation,
@@ -34,7 +37,8 @@ beforeAll(async () => {
 });
 beforeEach(async () => {
   const db = await database();
-  for (const s of ['documents', 'files', 'annotations', 'settings'] as const) await db.clear(s);
+  for (const s of ['documents', 'files', 'annotations', 'ink', 'settings'] as const)
+    await db.clear(s);
 });
 describe('transactional local library', () => {
   it('imports binary separately and deduplicates without losing progress', async () => {
@@ -89,8 +93,14 @@ describe('transactional local library', () => {
   });
   it('migration is idempotent for existing schema versions', async () => {
     const db = await database();
-    migrateDatabase(db, 1);
-    expect([...db.objectStoreNames]).toEqual(['annotations', 'documents', 'files', 'settings']);
+    migrateDatabase(db, 2);
+    expect([...db.objectStoreNames]).toEqual([
+      'annotations',
+      'documents',
+      'files',
+      'ink',
+      'settings',
+    ]);
   });
   it('never moves an existing annotation to another document', async () => {
     await importDocument(meta(), new Blob());
@@ -205,4 +215,114 @@ describe('progress reliability', () => {
       'Storage is full',
     );
   });
+});
+
+describe('page-scoped ink storage', () => {
+  const stroke = (page = 1, documentId = id): Stroke => ({
+    id: crypto.randomUUID(),
+    documentId,
+    page,
+    createdAt: 1,
+    brush: 'pen',
+    color: '#2056d7',
+    width: 3,
+    points: [0, 65535, 3200, 4411],
+  });
+  it('persists only the requested page and deletes ink with its document', async () => {
+    await importDocument(meta(), new Blob());
+    await importDocument(meta(id2), new Blob());
+    const a = stroke(),
+      b = stroke(2),
+      c = stroke(1, id2);
+    await writeInk([a], true);
+    await writeInk([b], true);
+    await writeInk([c], true);
+    expect(await pageInk(id, 1)).toEqual([a]);
+    await writeInk([b], false);
+    expect(await pageInk(id, 2)).toEqual([]);
+    const backup = await exportBackup(id);
+    expect(backup.version).toBe(2);
+    expect(backup.ink).toEqual([a]);
+    await expect(
+      importBackup({
+        ...backup,
+        annotations: [newAnnotation(id, 1, 'bookmark')],
+        ink: [{ ...a, page: 2 }],
+      }),
+    ).rejects.toThrow('identity');
+    expect(await getAnnotations(id)).toEqual([]);
+    expect(await pageInk(id, 2)).toEqual([]);
+    await removeDocument(id);
+    expect(await pageInk(id, 1)).toEqual([]);
+    expect(await pageInk(id2, 1)).toEqual([c]);
+    await importBackup(backup);
+    await importBackup(backup);
+    expect(await pageInk(id, 1)).toEqual([a]);
+  });
+  it('rejects orphan strokes, untrusted brush data and malformed points before restoring', async () => {
+    const a = stroke();
+    const backup = {
+      format: 'LWPDFReader',
+      version: 2,
+      exportedAt: 1,
+      documents: [meta()],
+      annotations: [],
+      ink: [a],
+    };
+    for (const changes of [
+      { page: 1501 },
+      { documentId: id2 },
+      { points: [] },
+      { points: [1, 2, 3] },
+      { points: [0, 65536] },
+      { points: [NaN, 0] },
+      { color: 'url(external)' },
+      { width: -1 },
+      { brush: 'other' },
+    ]) {
+      await expect(importBackup({ ...backup, ink: [{ ...a, ...changes }] })).rejects.toThrow();
+    }
+    await expect(importBackup({ ...backup, ink: [a, a] })).rejects.toThrow();
+    await expect(importBackup({ ...backup, version: 1 })).rejects.toThrow();
+    await expect(writeInk([a], true)).rejects.toThrow();
+    expect(await listDocuments()).toEqual([]);
+  });
+});
+
+it('upgrades an existing v1 library without rewriting the original or notes', async () => {
+  const { openDB, deleteDB } = await import('idb');
+  const name = 'lwpdf-migration-test';
+  const v1 = await openDB(name, 1, {
+    upgrade(db) {
+      db.createObjectStore('documents', { keyPath: 'id' });
+      db.createObjectStore('files');
+      db.createObjectStore('annotations', { keyPath: 'id' }).createIndex(
+        'by-document',
+        'documentId',
+      );
+      db.createObjectStore('settings');
+    },
+  });
+  await v1.put('documents', meta());
+  await v1.put('files', new Blob(['original']), id);
+  const note = newAnnotation(id, 1, 'note', { note: 'preserve' });
+  await v1.put('annotations', note);
+  v1.close();
+  const v2 = await openDB(name, 2, { upgrade: migrateDatabase });
+  expect(await v2.get('annotations', note.id)).toEqual(note);
+  expect(await (await v2.get('files', id))!.text()).toBe('original');
+  expect(await v2.getAllFromIndex('ink', 'by-page', [id, 1])).toEqual([]);
+  v2.close();
+  await deleteDB(name);
+});
+
+it('explains the WebKit temporary profile storage error without claiming a successful import', () => {
+  expect(
+    errorMessage(
+      new DOMException(
+        'Error preparing Blob/File data to be stored in object store',
+        'UnknownError',
+      ),
+    ),
+  ).toContain('regular window');
 });

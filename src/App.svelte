@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import { generatePdf } from './lib/exportPdf';
+  import type { Notebook } from './lib/types';
   import Library from './components/Library.svelte';
   import Reader from './components/Reader.svelte';
   import Icon from './components/Icon.svelte';
@@ -16,8 +18,8 @@
   import { defaultProgress, errorMessage, type DocumentMeta } from './lib/types';
   import { exportBackup, importBackup, downloadBackup } from './lib/backup';
   import { registerSW } from 'virtual:pwa-register';
-  let documents = $state<DocumentMeta[]>([]),
-    active = $state<DocumentMeta | null>(null),
+  let documents = $state.raw<DocumentMeta[]>([]),
+    active = $state.raw<DocumentMeta | null>(null),
     pdf = $state.raw<PDFDocumentProxy | null>(null);
   let busy = $state(true),
     status = $state('Opening your library…'),
@@ -68,7 +70,13 @@
     busy = true;
     status = 'Opening ' + doc.name + '…';
     try {
-      const file = await getFile(doc.id);
+      let file = await getFile(doc.id);
+      if (!file && doc.notebook) {
+        file = await generatePdf({ notebook: doc.notebook, count: doc.pageCount });
+        if ((await fingerprint(file, () => {})) !== doc.id)
+          throw new Error('Notebook version mismatch. Restore the original file.');
+        await importDocument(doc, file);
+      }
       if (!file)
         throw new Error('The original PDF is missing. Import it again to reconnect your notes.');
       const loaded = await loadPdf(file);
@@ -90,7 +98,21 @@
     await setSetting('lastDocument', null);
     await refresh();
   }
-  async function add(file: File) {
+  async function createNotebook(name: string, notebook: Notebook, count: number) {
+    if (busy) return;
+    busy = true;
+    status = 'Creating notebook…';
+    try {
+      const blob = await generatePdf({ notebook, count });
+      busy = false;
+      await add(new File([blob], name + '.pdf', { type: 'application/pdf' }), notebook);
+    } catch (e) {
+      showError(e);
+    } finally {
+      busy = false;
+    }
+  }
+  async function add(file: File, notebook?: Notebook) {
     if (busy) return;
     busy = true;
     status = 'Checking PDF…';
@@ -107,6 +129,7 @@
       const meta: DocumentMeta = {
         id,
         name: file.name,
+        notebook,
         size: file.size,
         pageCount: loaded.numPages,
         addedAt: now,
@@ -238,6 +261,7 @@
     {usage}
     {theme}
     onImport={add}
+    onCreate={createNotebook}
     onOpen={open}
     onDelete={(d) => (removeTarget = d)}
     onExport={backup}

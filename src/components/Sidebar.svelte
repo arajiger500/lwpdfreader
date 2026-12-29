@@ -14,6 +14,8 @@
     onJump,
     onClose,
     onExport,
+    onCopy,
+    exporting,
   }: {
     annotations: Annotation[];
     outline: OutlineEntry[];
@@ -25,6 +27,8 @@
     onJump: (p: number) => void;
     onClose: () => void;
     onExport: () => void;
+    onCopy: () => void;
+    exporting: boolean;
   } = $props();
   let editor = $state.raw<AnnotationEditor | undefined>(undefined);
   export async function flushEditor() {
@@ -119,6 +123,11 @@
         >{/if}
     {/if}
   </div>
+  <button class="sidebar-export pdf-copy" onclick={onCopy}>
+    <Icon name={exporting ? 'close' : 'file'} size={17} />{exporting
+      ? 'Cancel PDF export'
+      : 'Export annotated PDF'}
+  </button>
   <button class="sidebar-export" onclick={onExport}
     ><Icon name="export" size={17} /> Export document backup</button
   >
