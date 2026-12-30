@@ -1,5 +1,42 @@
 # Performance evaluation
 
+## Drawing release, December 29, 2026
+
+The following comparisons used the same Linux machine, Chromium 156.0.8078.79, an 1180×820 viewport at DPR 1 and the same synthetic 1,500-page fixtures. [Raw runs](benchmarks/navigation.json) include each sample, the browser version, and file sizes.
+
+### Direct navigation latency
+
+| Fixture                   | Original median | Original p95 | Updated median | Updated p95 |
+| ------------------------- | --------------: | -----------: | -------------: | ----------: |
+| Vector and text, 1.05 MiB |         75.3 ms |     167.3 ms |        27.6 ms |     63.8 ms |
+| Illustrated, 163 MiB      |        213.4 ms |     440.0 ms |       158.2 ms |    249.7 ms |
+
+The timer starts at page-number form submission and stops when the requested page reports its canvas and text layer ready. This measures the reader’s work. It excludes Playwright input, initial file import, subsequent ink loading and physical screen presentation. Results use 80 measured jumps per version per fixture, with two warm-up jumps per run. Each run starts in a fresh context. The order was original, updated, updated, original. The median is pooled across the two runs and p95 uses nearest rank.
+
+PDF.js now drives its own animation scheduling, with text extraction running alongside rasterization. Distant jumps wait for the target before requesting offscreen neighbors, allowing a 350 ms pause before buffering during repeated jumps. A manual scroll immediately restores the buffer. The benchmark pauses 160 ms between jumps, so its results characterize repeated jumping. Ordinary scrolling and single-page reading have different workloads. The illustrated PDF can still consume substantial native memory.
+
+### Annotation workloads
+
+Restoring 5,000 existing-format highlights took 7.915 s on the baseline and 2.923 s in the drawing build. Reopening the annotated document took 1.952 s and 1.263 s respectively. These are single Playwright scenario timings on the same machine. Renderer automation and host load contribute to the variation. Grouping database reads and writes into batches of 256 keeps the merge atomic.
+
+In a separate test, 5,000 strokes of 16 points each were spread across 1,000 pages. Chromium restored them in 4.010 s and WebKit in 4.610 s. After jumping to page 1,000 and waiting for neighboring pages, only the ten strokes on pages 999 and 1,000 were mounted. A densely handwritten individual page can still be expensive. Ink is displayed with SVG, so drawing adds no PDF-sized canvas.
+
+### Reproduction
+
+Run two production previews on separate loopback ports using the original revision `f088ac6` on 4175 and the drawing revision `8a2b15a` on 3000. In the drawing checkout, run the following with Node 24.
+
+```sh
+npm run fixtures:heavy
+LWPDF_BENCHMARK_FILE=large.pdf,heavy.pdf node scripts/benchmark-navigation.mjs http://127.0.0.1:4175 http://127.0.0.1:3000
+npm run test:browser -- --grep '5,000'
+```
+
+The navigation script creates `navigation-results.json`. Use the same generated files for both versions. The tests below time Playwright operations end to end and use different endpoints, so compare measurements only within a method. Linux results cannot establish iPad frame rates, Pencil latency or battery use.
+
+---
+
+## Original release measurements
+
 These are measurements from headless Chromium 156.0.8078.79 on a shared Linux Codex Cloud machine on 2026-11-15, at 1180×820 with DPR 1. They are not iPad Air/Safari results or a device performance guarantee. Raw records are in [benchmarks](benchmarks/).
 
 ## Method
@@ -50,4 +87,4 @@ Preserve `test-results/performance-*.json` before another full run clears that f
 
 ## Next performance work
 
-Profile Safari/PWA memory with 300–800 MB real textbooks, study the worker/native image-cache plateau and repeated document switching, then evaluate coordinated idle document cleanup or alternative file storage only against those measurements. Characterize touch scroll, selection handles, keyboard/viewport resizing, Pencil input and native pinch on actual iPad hardware. Extend stress tests to longer sessions and embedded CJK fonts, scanned/JPEG2000 diagrams and thousands of distinct images. Ink/OCR and embedded-annotation export should follow the reliability and hardware acceptance work.
+Profile Safari/PWA memory with 300–800 MB real textbooks, study the worker/native image-cache plateau and repeated document switching, then evaluate coordinated idle document cleanup or alternative file storage only against those measurements. Characterize touch scroll, selection handles, keyboard/viewport resizing, Pencil input and native pinch on actual iPad hardware. Extend stress tests to longer sessions and embedded CJK fonts, scanned/JPEG2000 diagrams and thousands of distinct images. Measure long drawing sessions and export peak memory on real tablets.
