@@ -180,9 +180,9 @@
         <path
           data-stroke={s.id}
           d={path}
-          stroke={s.color}
-          stroke-width={(s.width * UNIT) / 1000}
-          opacity={s.brush === 'marker' ? 0.43 : 1}
+          stroke={s.importedStyle?.color ?? s.color}
+          stroke-width={((s.importedStyle?.width ?? s.width) * UNIT) / 1000}
+          opacity={s.importedStyle?.opacity ?? (s.brush === 'marker' ? 0.43 : 1)}
           pointer-events="none"
         />
         {#if ink.tool === 'eraser'}
@@ -190,7 +190,7 @@
             data-erase={s.id}
             d={path}
             stroke="transparent"
-            stroke-width={(s.width * UNIT) / 1000 + 2 * radius}
+            stroke-width={((s.importedStyle?.width ?? s.width) * UNIT) / 1000 + 2 * radius}
             pointer-events="stroke"
           />
         {/if}

@@ -11,6 +11,7 @@ export interface Stroke {
   page: number;
   createdAt: number;
   brush: Brush;
+  importedStyle?: { color: string; width: number; opacity: number };
   color: string;
   // Width in thousandths of the unrotated PDF page width.
   width: number;
@@ -33,6 +34,16 @@ export function validStroke(s: Stroke): boolean {
     (s.brush === 'pen' || s.brush === 'marker') &&
     Object.values<string>(palettes[s.brush]).includes(s.color) &&
     widths[s.brush].includes(s.width) &&
+    (s.importedStyle === undefined ||
+      (!!s.importedStyle &&
+        typeof s.importedStyle.color === 'string' &&
+        /^#[a-f0-9]{6}$/i.test(s.importedStyle.color) &&
+        Number.isFinite(s.importedStyle.width) &&
+        s.importedStyle.width > 0 &&
+        s.importedStyle.width <= 1000 &&
+        Number.isFinite(s.importedStyle.opacity) &&
+        s.importedStyle.opacity >= 0 &&
+        s.importedStyle.opacity <= 1)) &&
     Array.isArray(s.points) &&
     s.points.length >= 2 &&
     s.points.length <= MAX_POINTS * 2 &&

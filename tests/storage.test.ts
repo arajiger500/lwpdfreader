@@ -326,3 +326,98 @@ it('explains the WebKit temporary profile storage error without claiming a succe
     ),
   ).toContain('regular window');
 });
+
+describe('study workspace backups', () => {
+  const board = crypto.randomUUID();
+  const stroke = {
+    version: 1,
+    id: crypto.randomUUID(),
+    documentId: id,
+    page: 13,
+    kind: 'marker',
+    color: '#f5d742',
+    opacity: 0.28,
+    width: 0.02,
+    pageWidth: 800,
+    pageHeight: 600,
+    createdAt: 1,
+    points: [
+      { x: 0, y: 1 },
+      { x: 1, y: 0 },
+    ],
+  };
+  const legacy = {
+    format: 'LWPDFReader',
+    version: 2,
+    exportedAt: 2,
+    documents: [meta()],
+    annotations: [],
+    inkDeleted: [],
+    strokes: [stroke],
+  };
+  const pen = {
+    ...stroke,
+    id: crypto.randomUUID(),
+    page: 1,
+    documentId: 'whiteboard:' + board,
+    pageWidth: 32768,
+    pageHeight: 32768,
+    kind: 'pen',
+    width: 0.0001,
+  };
+  const v3 = {
+    ...legacy,
+    version: 3,
+    strokes: [stroke, pen],
+    whiteboards: [
+      { id: board, title: 'Algebra', updatedAt: 2, deleted: false, background: 'grid' },
+      {
+        id: crypto.randomUUID(),
+        title: 'Deleted',
+        updatedAt: 1,
+        deleted: true,
+        background: 'blank',
+      },
+    ],
+    boardAnchors: [
+      {
+        id: crypto.randomUUID(),
+        documentId: id,
+        page: 13,
+        boardId: board,
+        x: 0.4,
+        y: 0.6,
+        deleted: false,
+      },
+    ],
+  };
+  it('preserves v2 page coordinates, color, opacity and normalized width', async () => {
+    await importBackup(legacy);
+    const [item] = await pageInk(id, 13);
+    expect(item.points).toEqual([0, 65535, 65535, 0]);
+    expect(item.importedStyle).toEqual({ color: stroke.color, opacity: 0.28, width: 15 });
+  });
+  it('rebuilds live boards and page references once across repeated imports', async () => {
+    await importBackup(v3);
+    await importBackup(v3);
+    const saved = await exportBackup();
+    expect(saved.documents).toHaveLength(2);
+    expect(saved.ink).toHaveLength(2);
+    const book = saved.documents.find((d) => d.notebook)!;
+    expect(book.notebook?.paper).toBe('Grid');
+    expect((await pageInk(book.id, 1))[0].id).toBe(pen.id);
+    expect(saved.annotations).toHaveLength(1);
+    expect(saved.annotations[0].note).toContain('Algebra');
+    expect(saved.annotations[0].page).toBe(13);
+  });
+  it('rejects missing boards, conflicting deletions and unsafe styles atomically', async () => {
+    for (const bad of [
+      { ...v3, whiteboards: [] },
+      { ...legacy, inkDeleted: [{ ...stroke, deletedAt: 1 }] },
+      { ...legacy, strokes: [{ ...stroke, color: 'url(bad)' }] },
+      { ...legacy, strokes: [{ ...stroke, points: [{ x: 2, y: 0 }] }] },
+    ])
+      await expect(importBackup(bad)).rejects.toThrow();
+    expect(await listDocuments()).toHaveLength(0);
+  });
+});

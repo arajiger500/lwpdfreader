@@ -1,8 +1,19 @@
 import type { Backup, Notebook } from './types';
 
 export type PdfJob = { file: Blob; backup: Backup } | { notebook: Notebook; count: number };
+export type WorkerJob = PdfJob | { legacy: unknown };
 export function generatePdf(job: PdfJob, signal?: AbortSignal) {
-  return new Promise<Blob>((resolve, reject) => {
+  return runJob(job, (data) => new Blob([data.bytes], { type: 'application/pdf' }), signal);
+}
+export function migrateBackup(legacy: unknown) {
+  return runJob({ legacy }, (data) => data.backup);
+}
+function runJob<T>(
+  job: WorkerJob,
+  read: (data: { bytes: Uint8Array<ArrayBuffer>; backup: Backup }) => T,
+  signal?: AbortSignal,
+) {
+  return new Promise<T>((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason);
     const worker = new Worker(new URL('./export.worker.ts', import.meta.url), { type: 'module' });
     function cancel() {
@@ -18,7 +29,7 @@ export function generatePdf(job: PdfJob, signal?: AbortSignal) {
       finish();
       if (data.error) return reject(new Error(data.error));
       try {
-        resolve(new Blob([data.bytes], { type: 'application/pdf' }));
+        resolve(read(data));
       } catch (e) {
         reject(e);
       }

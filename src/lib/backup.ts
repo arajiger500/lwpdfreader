@@ -1,6 +1,7 @@
 import { validStroke } from './ink';
 import { papers, type Backup, type DocumentMeta, type Progress } from './types';
 import { validateAnnotations } from './core';
+import { migrateBackup } from './exportPdf';
 import { database } from './storage';
 function fail(): never {
   throw new Error('Invalid or unsupported LWPDFReader backup. No changes were made.');
@@ -109,6 +110,12 @@ export async function exportBackup(documentId?: string): Promise<Backup> {
   });
 }
 export async function importBackup(raw: unknown) {
+  if (raw && typeof raw === 'object' && 'strokes' in raw) {
+    // Server-side tooling has no browser worker. The app shares the PDF export worker.
+    raw = import.meta.env.SSR
+      ? await (await import('./legacyBackup')).convertLegacy(raw)
+      : await migrateBackup(raw);
+  }
   const b = validateBackup(raw);
   const db = await database();
   const tx = db.transaction(['documents', 'annotations', 'ink'], 'readwrite');

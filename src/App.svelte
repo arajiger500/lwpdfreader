@@ -177,9 +177,19 @@
         throw new Error(
           'Backup is larger than the 50 MB safety limit. Import document backups separately.',
         );
-      const count = await importBackup(JSON.parse(await file.text()));
+      const raw = JSON.parse(await file.text());
+      const count = await importBackup(raw);
       await refresh();
-      notice = `Restored ${count} annotations. If a PDF is missing, import its original file to reconnect it.`;
+      const boards =
+        raw.version === 3
+          ? raw.whiteboards.filter((b: { deleted: boolean }) => !b.deleted).length
+          : 0;
+      notice =
+        `Restored ${count} annotations. ` +
+        (boards
+          ? `${boards} whiteboards became notebooks. Page notes identify linked notebooks. `
+          : '') +
+        'If a PDF is missing, import its original file to reconnect it.';
     } catch (e) {
       showError(e);
     } finally {

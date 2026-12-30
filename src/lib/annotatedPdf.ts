@@ -48,8 +48,8 @@ function draw(page: PDFPage, s: Stroke, marker: PDFName | undefined) {
   page.pushOperators(
     setLineCap(LineCapStyle.Round),
     setLineJoin(LineJoinStyle.Round),
-    setStrokingRgbColor(...channels(s.color)),
-    setLineWidth((s.width * b.width) / 1000),
+    setStrokingRgbColor(...channels(s.importedStyle?.color ?? s.color)),
+    setLineWidth(((s.importedStyle?.width ?? s.width) * b.width) / 1000),
     moveTo(ax, ay),
   );
   // Convert each midpoint-smoothed quadratic to an equivalent PDF cubic.
@@ -114,16 +114,18 @@ export async function annotatedPdf(file: Blob, backup: Backup) {
     });
     page.node.addAnnot(pdf.context.register(comment));
   }
-  const markers = new Map<number, PDFName>();
+  const markers = new Map<string, PDFName>();
   for (const s of (backup.ink ?? []).slice().sort(inkOrder)) {
     const page = pdf.getPage(s.page - 1);
-    if (s.brush === 'marker' && !markers.has(s.page)) {
+    const opacity = s.importedStyle?.opacity ?? (s.brush === 'marker' ? 0.43 : 1);
+    const key = s.page + '-' + opacity;
+    if (opacity < 1 && !markers.has(key)) {
       markers.set(
-        s.page,
-        page.node.newExtGState('Marker', pdf.context.obj({ Type: 'ExtGState', CA: 0.43 })),
+        key,
+        page.node.newExtGState('Marker', pdf.context.obj({ Type: 'ExtGState', CA: opacity })),
       );
     }
-    draw(page, s, s.brush === 'marker' ? markers.get(s.page) : undefined);
+    draw(page, s, markers.get(key));
   }
   return pdf.save({ updateFieldAppearances: false });
 }
