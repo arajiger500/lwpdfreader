@@ -76,3 +76,21 @@ describe('PDF coordinates', () => {
         for (const key of ['x', 'y', 'w', 'h'] as const) expect(back[key]).toBeCloseTo(r[key], 8);
       });
 });
+
+it('calculates the fit scale once for all unmeasured pages and skips buffers during jumps', () => {
+  let calls = 0;
+  const tops = offsets(
+    50000,
+    new Map([[10, { width: 600, height: 300 }]]),
+    { width: 500, height: 800 },
+    (size) => {
+      calls++;
+      return 500 / size.width;
+    },
+    0,
+  );
+  expect(calls).toBe(2);
+  expect(tops[10] - tops[9]).toBe(270);
+  expect(visiblePages(tops, tops[100], 460, 0)).toEqual([101]);
+  expect(visiblePages(tops, tops[100], 460)).toEqual([100, 101, 102]);
+});

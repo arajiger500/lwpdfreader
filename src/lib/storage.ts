@@ -1,11 +1,23 @@
+import { validStroke, inkOrder, type Stroke } from './ink';
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { Annotation, DocumentMeta, Progress } from './types';
+import {
+  defaultProgress,
+  type Annotation,
+  type DocumentMeta,
+  type Progress,
+  type BoardPin,
+} from './types';
 import { validateAnnotations } from './core';
 
 interface Schema extends DBSchema {
   documents: { key: string; value: DocumentMeta };
   files: { key: string; value: Blob };
   annotations: { key: string; value: Annotation; indexes: { 'by-document': string } };
+  ink: {
+    key: [string, number, string];
+    value: Stroke;
+    indexes: { 'by-document': string; 'by-page': [string, number]; 'by-id': string };
+  };
   settings: { key: string; value: unknown };
 }
 
@@ -15,6 +27,12 @@ export function migrateDatabase(db: IDBPDatabase<Schema>, oldVersion: number) {
     db.createObjectStore('files');
     db.createObjectStore('annotations', { keyPath: 'id' }).createIndex('by-document', 'documentId');
     db.createObjectStore('settings');
+  }
+  if (oldVersion < 2) {
+    const ink = db.createObjectStore('ink', { keyPath: ['documentId', 'page', 'id'] });
+    ink.createIndex('by-document', 'documentId');
+    ink.createIndex('by-id', 'id', { unique: true });
+    ink.createIndex('by-page', ['documentId', 'page']);
   }
 }
 
@@ -35,7 +53,7 @@ async function abort(
 
 let connection: Promise<IDBPDatabase<Schema>> | undefined;
 export function database() {
-  return (connection ??= openDB<Schema>('lwpdfreader', 1, {
+  return (connection ??= openDB<Schema>('lwpdfreader', 2, {
     upgrade: migrateDatabase,
     blocking() {
       void connection?.then((db) => db.close());
@@ -115,10 +133,18 @@ export async function saveProgress(id: string, progress: Progress) {
 
 export async function removeDocument(id: string) {
   const db = await database();
-  const tx = db.transaction(['documents', 'files', 'annotations', 'settings'], 'readwrite');
+  const tx = db.transaction(['documents', 'files', 'annotations', 'settings', 'ink'], 'readwrite');
   try {
-    await tx.objectStore('documents').delete(id);
+    // Detach only this book's pins. Keep the drawing accessible after removal.
+    const docs = tx.objectStore('documents');
+    for (const d of await docs.getAll()) {
+      if (!d.board?.anchors.some((a) => a.documentId === id)) continue;
+      d.board.anchors = d.board.anchors.filter((a) => a.documentId !== id);
+      await docs.put(d);
+    }
+    await docs.delete(id);
     await tx.objectStore('files').delete(id);
+    await tx.objectStore('ink').delete(IDBKeyRange.bound([id], [id, []]));
     for (const key of await tx.objectStore('annotations').index('by-document').getAllKeys(id))
       await tx.objectStore('annotations').delete(key);
     if ((await tx.objectStore('settings').get('lastDocument')) === id)
@@ -141,4 +167,69 @@ export async function setSetting(key: string, value: unknown) {
 }
 export async function getSetting<T>(key: string): Promise<T | undefined> {
   return (await database()).get('settings', key) as Promise<T | undefined>;
+}
+
+export async function pageInk(id: string, page: number) {
+  const strokes = await (await database()).getAllFromIndex('ink', 'by-page', [id, page]);
+  return strokes.sort(inkOrder);
+}
+export async function writeInk(strokes: Stroke[], add: boolean) {
+  if (!strokes.length) return;
+  const { documentId, page } = strokes[0];
+  if (strokes.some((s) => !validStroke(s) || s.page !== page || s.documentId !== documentId))
+    throw new Error('Invalid ink stroke.');
+  const tx = (await database()).transaction(['documents', 'ink'], 'readwrite');
+  try {
+    const doc = await tx.objectStore('documents').get(documentId);
+    if (!doc || page > doc.pageCount) throw new Error('Invalid drawing page.');
+    const store = tx.objectStore('ink');
+    await Promise.all(
+      strokes.map((s) => (add ? store.put(s) : store.delete([documentId, page, s.id]))),
+    );
+    await tx.done;
+  } catch (e) {
+    return abort(tx, e);
+  }
+}
+
+export async function pinBoard(
+  documentId: string,
+  page: number,
+  x: number,
+  y: number,
+): Promise<BoardPin> {
+  const tx = (await database()).transaction('documents', 'readwrite');
+  try {
+    const parent = await tx.store.get(documentId);
+    if (
+      !parent ||
+      parent.board ||
+      !Number.isInteger(page) ||
+      page < 1 ||
+      page > parent.pageCount ||
+      ![x, y].every((n) => Number.isFinite(n) && n >= 0 && n <= 1)
+    )
+      throw new Error('Invalid whiteboard location.');
+    const now = Date.now();
+    const anchor = { documentId, page, x, y, id: crypto.randomUUID() };
+    const title = 'Whiteboard · ' + page;
+    const target: DocumentMeta = {
+      id: Array.from(crypto.getRandomValues(new Uint8Array(32)), (n) =>
+        n.toString(16).padStart(2, '0'),
+      ).join(''),
+      name: title,
+      addedAt: now,
+      lastOpened: now,
+      available: false,
+      size: 0,
+      pageCount: 1,
+      progress: defaultProgress(),
+      board: { title, paper: 'Blank', anchors: [anchor] },
+    };
+    await tx.store.add(target);
+    await tx.done;
+    return { ...anchor, target };
+  } catch (e) {
+    return abort(tx, e);
+  }
 }

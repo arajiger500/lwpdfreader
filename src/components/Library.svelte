@@ -1,6 +1,6 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
-  import type { DocumentMeta } from '../lib/types';
+  import { papers, type Notebook, type DocumentMeta } from '../lib/types';
   let {
     documents,
     busy,
@@ -8,6 +8,7 @@
     usage,
     theme,
     onImport,
+    onCreate,
     onOpen,
     onDelete,
     onExport,
@@ -21,6 +22,7 @@
     usage: string;
     theme: string;
     onImport: (f: File) => void;
+    onCreate: (name: string, book: Notebook, count: number) => void;
     onOpen: (d: DocumentMeta) => void;
     onDelete: (d: DocumentMeta) => void;
     onExport: () => void;
@@ -28,6 +30,17 @@
     onTheme: () => void;
     onPersist: () => void;
   } = $props();
+  let dialog: HTMLDialogElement;
+  let name = $state('');
+  let paper = $state<Notebook['paper']>('Lined');
+  let count = $state(20);
+  function create(e: SubmitEvent) {
+    e.preventDefault();
+    if (!name.trim() || !Number.isInteger(count) || count < 1 || count > 200) return;
+    dialog.close();
+    onCreate(name.trim(), { version: 1, paper, seed: crypto.randomUUID() }, count);
+    name = '';
+  }
   let picker: HTMLInputElement, restore: HTMLInputElement;
   let query = $state('');
   let drag = $state(false);
@@ -62,9 +75,14 @@
         </h1>
         <p class="muted">A quiet place for big ideas.</p>
       </div>
-      <button class="primary-button" disabled={busy} onclick={() => picker.click()}
-        ><Icon name="plus" size={19} /> Import PDF</button
-      >
+      <div class="create-actions">
+        <button class="secondary-button" disabled={busy} onclick={() => dialog.showModal()}
+          ><Icon name="pen" size={18} /> New notebook</button
+        >
+        <button class="primary-button" disabled={busy} onclick={() => picker.click()}
+          ><Icon name="plus" size={19} /> Import PDF</button
+        >
+      </div>
     </div>
     <input
       class="visually-hidden"
@@ -129,14 +147,19 @@
           <div class="document-row">
             <button
               class="document-open"
-              disabled={busy || !doc.available}
+              disabled={busy || (!doc.available && !doc.notebook && !doc.board)}
               onclick={() => onOpen(doc)}
-              ><span class="pdf-cover"><Icon name="file" size={27} /><small>PDF</small></span><span
-                class="document-name"
+              ><span class="pdf-cover"
+                ><Icon name={doc.notebook ? 'book' : 'file'} size={27} /><small
+                  >{doc.board ? 'BOARD' : doc.notebook ? 'NOTES' : 'PDF'}</small
+                ></span
+              ><span class="document-name"
                 ><strong>{doc.name.replace(/\.pdf$/i, '')}</strong><small
-                  >{doc.pageCount.toLocaleString()} pages{!doc.available
-                    ? ' · Import the original PDF to reconnect'
-                    : ''}</small
+                  >{#if doc.board}Unlinked whiteboard{:else}{doc.pageCount.toLocaleString()} pages{doc.notebook
+                      ? ' · ' + doc.notebook.paper
+                      : !doc.available
+                        ? ' · Import the original PDF to reconnect'
+                        : ''}{/if}</small
                 ></span
               ></button
             >
@@ -197,3 +220,134 @@
     <span>LWPDFReader</span><span>Room to read. Space to think.</span><span>1.0</span>
   </footer>
 </div>
+<dialog class="dialog notebook" bind:this={dialog} aria-labelledby="new-title">
+  <form onsubmit={create}>
+    <h2 id="new-title">New notebook</h2>
+    <label
+      >Title<input
+        type="text"
+        placeholder="Notebook title"
+        maxlength="150"
+        required
+        bind:value={name}
+      /></label
+    >
+    <fieldset>
+      <legend>Paper</legend>
+      <div class="papers">
+        {#each papers as option}
+          <button type="button" aria-pressed={paper === option} onclick={() => (paper = option)}>
+            <span class={option}></span>{option}
+          </button>
+        {/each}
+      </div>
+    </fieldset>
+    <label>Pages<input type="number" min="1" max="200" required bind:value={count} /></label>
+    <div class="create-actions">
+      <button class="secondary-button" type="button" onclick={() => dialog.close()}>Cancel</button>
+      <button class="primary-button" disabled={busy || !name.trim()}>Create notebook</button>
+    </div>
+  </form>
+</dialog>
+
+<style>
+  .create-actions {
+    display: flex;
+    gap: 10px;
+    justify-content: flex-end;
+  }
+  .notebook {
+    width: min(430px, 94vw);
+    border: 0;
+    color: var(--ink);
+  }
+  .notebook::backdrop {
+    background: #111b18a1;
+  }
+  form {
+    display: grid;
+    gap: 22px;
+  }
+  form label,
+  legend {
+    font-size: 13px;
+    font-weight: 500;
+  }
+  form label {
+    display: grid;
+    gap: 8px;
+  }
+  form input {
+    min-width: 0;
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--paper);
+    font-size: 16px;
+  }
+  fieldset {
+    border: 0;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+  }
+  .papers {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+    margin-top: 10px;
+  }
+  .papers button {
+    display: grid;
+    gap: 8px;
+    padding: 7px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    font-size: 12px;
+  }
+  .papers button[aria-pressed='true'] {
+    outline: 2px solid var(--accent);
+    background: var(--hover);
+  }
+  .papers span {
+    display: block;
+    aspect-ratio: 0.8;
+    border-radius: 3px;
+    border: 1px solid #e1e4e7;
+    background-color: white;
+    background-size: 9px 9px;
+  }
+  .Lined {
+    background-image: linear-gradient(#d2dbe2 1px, transparent 1px);
+  }
+  .Grid {
+    background-image:
+      linear-gradient(#d2dbe2 1px, transparent 1px),
+      linear-gradient(90deg, #d2dbe2 1px, transparent 1px);
+  }
+  .Dotted {
+    background-image: radial-gradient(#91aabb 1px, transparent 1px);
+  }
+  @media (max-width: 700px) {
+    .library-intro {
+      align-items: flex-start;
+      flex-direction: column;
+      gap: 23px;
+      padding-bottom: 22px;
+    }
+    .create-actions {
+      width: 100%;
+      justify-content: stretch;
+      gap: 7px;
+    }
+    .create-actions button {
+      flex: 1;
+      padding-inline: 6px;
+      font-size: 12px;
+    }
+    .notebook {
+      padding: 20px;
+    }
+  }
+</style>

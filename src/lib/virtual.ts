@@ -9,15 +9,16 @@ export function offsets(
   scale: number | ((size: Size) => number),
   rotation: number,
 ): number[] {
-  const result = [0];
+  const span = (size: Size) =>
+    (rotation % 180 ? size.width : size.height) *
+      (typeof scale === 'number' ? scale : scale(size)) +
+    20;
+  const estimated = span(fallback);
+  const result = new Array<number>(count + 1);
+  result[0] = 0;
   for (let i = 1; i <= count; i++) {
-    const size = measured.get(i) ?? fallback;
-    result.push(
-      result[i - 1] +
-        (rotation % 180 ? size.width : size.height) *
-          (typeof scale === 'number' ? scale : scale(size)) +
-        20,
-    );
+    const size = measured.get(i);
+    result[i] = result[i - 1] + (size ? span(size) : estimated);
   }
   return result;
 }
@@ -31,9 +32,9 @@ export function pageAt(tops: number[], y: number): number {
   }
   return lo + 1;
 }
-export function visiblePages(tops: number[], top: number, height: number): number[] {
-  const first = Math.max(1, pageAt(tops, top) - 1);
-  const last = Math.min(tops.length - 1, pageAt(tops, top + height) + 1);
+export function visiblePages(tops: number[], top: number, height: number, buffer = 1): number[] {
+  const first = Math.max(1, pageAt(tops, top) - buffer);
+  const last = Math.min(tops.length - 1, pageAt(tops, top + height) + buffer);
   // Limit live canvases even at tiny zoom or unusually tall viewports.
   return Array.from({ length: Math.min(9, last - first + 1) }, (_, i) => first + i);
 }

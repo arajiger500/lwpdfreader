@@ -29,13 +29,51 @@ export function normalizedToScreen(r: Rect, viewport: PageViewport, box: number[
     height: Math.abs(points[3] - points[1]),
   };
 }
+// WebKit can include font leading outside the PDF.js line box in a Range.
+// Use the actual span for full runs and clip partial selections to that same box.
+// Walking text nodes also avoids duplicate parent/child rectangles and pairwise filtering.
+export function textRects(range: Range) {
+  const result: DOMRect[] = [];
+  const root = range.commonAncestorContainer;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let node: Node | null =
+    range.startContainer.nodeType === Node.TEXT_NODE ? range.startContainer : walker.nextNode();
+  if (node) walker.currentNode = node;
+  const part = document.createRange();
+  while (node) {
+    if (range.intersectsNode(node) && node.parentElement?.matches('span')) {
+      const length = node.textContent?.length ?? 0;
+      const start = node === range.startContainer ? range.startOffset : 0;
+      const end = node === range.endContainer ? range.endOffset : length;
+      if (end > start) {
+        const span = node.parentElement.getBoundingClientRect();
+        if (start === 0 && end === length && node.parentElement.childNodes.length === 1)
+          result.push(span);
+        else {
+          part.setStart(node, start);
+          part.setEnd(node, end);
+          for (const rect of part.getClientRects()) {
+            const x = Math.max(span.left, rect.left),
+              y = Math.max(span.top, rect.top);
+            const w = Math.min(span.right, rect.right) - x,
+              h = Math.min(span.bottom, rect.bottom) - y;
+            if (w > 0 && h > 0) result.push(new DOMRect(x, y, w, h));
+          }
+        }
+      }
+    }
+    if (node === range.endContainer) break;
+    node = walker.nextNode();
+  }
+  return result;
+}
 export function selectionRects(
   range: Range,
   bounds: DOMRect,
   viewport: PageViewport,
   box: number[],
 ): Rect[] {
-  const rects = Array.from(range.getClientRects())
+  const rects = textRects(range)
     .filter((r) => r.width > 0.5 && r.height > 0.5)
     .map((r) => ({
       left: Math.max(0, r.left - bounds.left),
@@ -44,18 +82,5 @@ export function selectionRects(
       bottom: Math.min(bounds.height, r.bottom - bounds.top),
     }))
     .filter((r) => r.right > r.left && r.bottom > r.top);
-  // A Range can return both span and text rectangles. Remove contained duplicates.
-  const unique = rects.filter(
-    (r, i) =>
-      !rects.some(
-        (s, j) =>
-          j !== i &&
-          (j < i || s.right - s.left > r.right - r.left + 0.1) &&
-          s.left <= r.left + 0.5 &&
-          s.top <= r.top + 0.5 &&
-          s.right >= r.right - 0.5 &&
-          s.bottom >= r.bottom - 0.5,
-      ),
-  );
-  return unique.map((r) => screenToNormalized(r, viewport, box)).filter((r) => r.w > 0 && r.h > 0);
+  return rects.map((r) => screenToNormalized(r, viewport, box)).filter((r) => r.w > 0 && r.h > 0);
 }
