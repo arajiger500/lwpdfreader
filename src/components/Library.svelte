@@ -147,19 +147,19 @@
           <div class="document-row">
             <button
               class="document-open"
-              disabled={busy || (!doc.available && !doc.notebook)}
+              disabled={busy || (!doc.available && !doc.notebook && !doc.board)}
               onclick={() => onOpen(doc)}
               ><span class="pdf-cover"
                 ><Icon name={doc.notebook ? 'book' : 'file'} size={27} /><small
-                  >{doc.notebook ? 'NOTES' : 'PDF'}</small
+                  >{doc.board ? 'BOARD' : doc.notebook ? 'NOTES' : 'PDF'}</small
                 ></span
               ><span class="document-name"
                 ><strong>{doc.name.replace(/\.pdf$/i, '')}</strong><small
-                  >{doc.pageCount.toLocaleString()} pages{doc.notebook
-                    ? ' · ' + doc.notebook.paper
-                    : !doc.available
-                      ? ' · Import the original PDF to reconnect'
-                      : ''}</small
+                  >{#if doc.board}Unlinked whiteboard{:else}{doc.pageCount.toLocaleString()} pages{doc.notebook
+                      ? ' · ' + doc.notebook.paper
+                      : !doc.available
+                        ? ' · Import the original PDF to reconnect'
+                        : ''}{/if}</small
                 ></span
               ></button
             >

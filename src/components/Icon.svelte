@@ -1,6 +1,7 @@
 <script lang="ts">
   let { name, size = 20 }: { name: string; size?: number } = $props();
   const paths: Record<string, string> = {
+    board: 'M3 4h18v13H3z M9 21l3-4 3 4 M7 12l3-3 3 3 4-5',
     ruler: 'M3 16 16 3l5 5L8 21z M7 12l2 2 M11 8l2 2 M15 4l2 2',
     touch: 'M8 6a4 4 0 0 1 8 0 M10 13V6a2 2 0 0 1 4 0v5l5 1q2 1 1 4l-1 5H9l-5-6q-1-3 2-2l4 2',
     pen: 'M4 16 16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1z M14 6l4 4 M4 16l4 4',

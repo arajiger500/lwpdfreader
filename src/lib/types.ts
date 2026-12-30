@@ -32,7 +32,21 @@ export interface Notebook {
   paper: (typeof papers)[number];
   seed: string;
 }
+export interface BoardAnchor {
+  id: string;
+  documentId: string;
+  page: number;
+  x: number;
+  y: number;
+}
+export interface Whiteboard {
+  title: string;
+  paper: Notebook['paper'];
+  anchors: BoardAnchor[];
+}
+export type BoardPin = BoardAnchor & { target: DocumentMeta };
 export interface DocumentMeta {
+  board?: Whiteboard;
   notebook?: Notebook;
   id: string;
   name: string;

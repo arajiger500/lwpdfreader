@@ -403,12 +403,20 @@ describe('study workspace backups', () => {
     const saved = await exportBackup();
     expect(saved.documents).toHaveLength(2);
     expect(saved.ink).toHaveLength(2);
-    const book = saved.documents.find((d) => d.notebook)!;
-    expect(book.notebook?.paper).toBe('Grid');
+    const book = saved.documents.find((d) => d.board)!;
+    expect(book.board?.paper).toBe('Grid');
     expect((await pageInk(book.id, 1))[0].id).toBe(pen.id);
-    expect(saved.annotations).toHaveLength(1);
-    expect(saved.annotations[0].note).toContain('Algebra');
-    expect(saved.annotations[0].page).toBe(13);
+    expect(saved.annotations).toHaveLength(0);
+    const { boardId, ...pin } = v3.boardAnchors[0];
+    expect(book.board?.anchors).toEqual([{ id: pin.id, documentId: id, page: 13, x: 0.4, y: 0.6 }]);
+    const scoped = await exportBackup(id);
+    expect(scoped.documents).toHaveLength(2);
+    expect(scoped.ink).toHaveLength(2);
+    expect((await exportBackup(id, false)).ink).toHaveLength(1);
+    await removeDocument(id);
+    expect((await exportBackup()).documents[0].board?.anchors).toEqual([]);
+    await importBackup(scoped);
+    expect((await exportBackup()).documents.find((d) => d.board)?.board?.anchors).toHaveLength(1);
   });
   it('rejects missing boards, conflicting deletions and unsafe styles atomically', async () => {
     for (const bad of [

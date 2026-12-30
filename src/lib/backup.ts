@@ -66,6 +66,40 @@ export function validateBackup(raw: unknown): Backup {
       fail();
     docs.set(d.id, d);
   }
+  const pins = new Set<string>();
+  for (const d of docs.values()) {
+    if (d.board === undefined) continue;
+    const board = d.board;
+    if (
+      b.version !== 2 ||
+      !board ||
+      d.notebook ||
+      d.pageCount !== 1 ||
+      typeof board.title !== 'string' ||
+      !board.title.trim() ||
+      board.title.length > 120 ||
+      !papers.includes(board.paper) ||
+      !Array.isArray(board.anchors)
+    )
+      fail();
+    for (const a of board.anchors) {
+      const parent = docs.get(a?.documentId);
+      if (
+        !a ||
+        typeof a.id !== 'string' ||
+        !/^[a-f0-9-]{36}$/.test(a.id) ||
+        pins.has(a.id) ||
+        !parent ||
+        parent.board ||
+        !Number.isInteger(a.page) ||
+        a.page < 1 ||
+        a.page > parent.pageCount ||
+        ![a.x, a.y].every((v) => Number.isFinite(v) && v >= 0 && v <= 1)
+      )
+        fail();
+      pins.add(a.id);
+    }
+  }
   const seen = new Set<string>();
   for (const s of b.ink ?? []) {
     if (
@@ -88,22 +122,34 @@ export function validateBackup(raw: unknown): Backup {
     annotations,
   };
 }
-export async function exportBackup(documentId?: string): Promise<Backup> {
+export async function exportBackup(documentId?: string, includeBoards = true): Promise<Backup> {
   const db = await database();
   const tx = db.transaction(['documents', 'annotations', 'ink']);
-  const documents = (await tx.objectStore('documents').getAll()).filter(
-    (d) => !documentId || d.id === documentId,
-  );
+  const all = await tx.objectStore('documents').getAll();
+  const documents = documentId
+    ? all.flatMap((d) => {
+        if (d.id === documentId) return [d];
+        if (!includeBoards || !d.board) return [];
+        const anchors = d.board.anchors.filter((a) => a.documentId === documentId);
+        return anchors.length ? [{ ...d, board: { ...d.board, anchors } }] : [];
+      })
+    : all;
   const annotations = documentId
     ? await tx.objectStore('annotations').index('by-document').getAll(documentId)
     : await tx.objectStore('annotations').getAll();
   const ink = documentId
-    ? await tx.objectStore('ink').index('by-document').getAll(documentId)
+    ? (
+        await Promise.all(
+          documents.map((d) => tx.objectStore('ink').index('by-document').getAll(d.id)),
+        )
+      ).flat()
     : await tx.objectStore('ink').getAll();
   await tx.done;
   return validateBackup({
     format: 'LWPDFReader',
-    ...(ink.length || documents.some((d) => d.notebook) ? { version: 2, ink } : { version: 1 }),
+    ...(ink.length || documents.some((d) => d.notebook || d.board)
+      ? { version: 2, ink }
+      : { version: 1 }),
     exportedAt: Date.now(),
     documents,
     annotations,
@@ -124,6 +170,29 @@ export async function importBackup(raw: unknown) {
       const existing = await tx.objectStore('documents').get(d.id);
       if (existing && existing.pageCount !== d.pageCount)
         throw new Error('Backup document page count conflicts with local data.');
+      if (d.board) {
+        if (existing && !existing.board && !existing.notebook) fail();
+        // Keep edits from the earlier notebook conversion, reusing its stable ink key.
+        const anchors = new Map(existing?.board?.anchors.map((a) => [a.id, a]));
+        for (const a of d.board.anchors) {
+          anchors.set(a.id, a);
+          const key = 'board-link-' + a.id;
+          const old = await tx.objectStore('annotations').get(key);
+          if (
+            old &&
+            old.documentId === a.documentId &&
+            old.page === a.page &&
+            old.kind === 'note' &&
+            old.note === 'Whiteboard → ' + d.name.replace(/\.pdf$/i, '') &&
+            old.updatedAt === d.addedAt
+          )
+            await tx.objectStore('annotations').delete(key);
+        }
+        await tx
+          .objectStore('documents')
+          .put({ ...d, board: { ...d.board, anchors: [...anchors.values()] }, available: false });
+        continue;
+      }
       await tx.objectStore('documents').put(
         existing
           ? {

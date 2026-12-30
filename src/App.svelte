@@ -3,6 +3,7 @@
   import { generatePdf } from './lib/exportPdf';
   import type { Notebook } from './lib/types';
   import Library from './components/Library.svelte';
+  import Whiteboard from './components/Whiteboard.svelte';
   import Reader from './components/Reader.svelte';
   import Icon from './components/Icon.svelte';
   import { initCore } from './lib/core';
@@ -18,6 +19,7 @@
   import { defaultProgress, errorMessage, type DocumentMeta } from './lib/types';
   import { exportBackup, importBackup, downloadBackup } from './lib/backup';
   import { registerSW } from 'virtual:pwa-register';
+  let looseBoard = $state.raw<DocumentMeta | null>(null);
   let documents = $state.raw<DocumentMeta[]>([]),
     active = $state.raw<DocumentMeta | null>(null),
     pdf = $state.raw<PDFDocumentProxy | null>(null);
@@ -68,6 +70,11 @@
   async function open(doc: DocumentMeta) {
     if (busy) return;
     busy = true;
+    if (doc.board) {
+      looseBoard = doc;
+      busy = false;
+      return;
+    }
     status = 'Opening ' + doc.name + '…';
     try {
       let file = await getFile(doc.id);
@@ -182,12 +189,12 @@
       await refresh();
       const boards =
         raw.version === 3
-          ? raw.whiteboards.filter((b: { deleted: boolean }) => !b.deleted).length
+          ? raw.boardAnchors.filter((a: { deleted: boolean }) => !a.deleted).length
           : 0;
       notice =
         `Restored ${count} annotations. ` +
         (boards
-          ? `${boards} whiteboards became notebooks. Page notes identify linked notebooks. `
+          ? `${boards} whiteboard pins restored. Tap a pin on the PDF to open its board. `
           : '') +
         'If a PDF is missing, import its original file to reconnect it.';
     } catch (e) {
@@ -258,6 +265,7 @@
 
 {#if active && pdf}{#key active.id}<Reader
       doc={active}
+      {documents}
       {pdf}
       onBack={back}
       onError={showError}
@@ -265,7 +273,7 @@
       onTheme={toggleTheme}
     />{/key}
 {:else if ready}<Library
-    {documents}
+    documents={documents.filter((d) => !d.board?.anchors.length)}
     {busy}
     {status}
     {usage}
@@ -284,6 +292,7 @@
     <h1>LWPDFReader</h1>
     <p>{error ? 'Your library could not be opened. Reload to retry.' : status}</p>
   </main>{/if}
+{#if looseBoard}<Whiteboard doc={looseBoard} onClose={() => (looseBoard = null)} />{/if}
 {#if error}<div class="global-message error" role="alert">
     <Icon name="info" size={20} /><span>{error}</span><button
       class="icon-button"

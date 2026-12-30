@@ -14,7 +14,9 @@
     eraser: 'Stroke eraser',
   };
   const brush = $derived(ink.tool === 'pen' || ink.tool === 'marker' ? ink.tool : null);
+  let toolbar: HTMLDivElement;
   function keys(e: KeyboardEvent) {
+    if (document.querySelector('dialog[open]') && !toolbar.closest('dialog')) return;
     if (
       e.target instanceof HTMLInputElement ||
       e.target instanceof HTMLTextAreaElement ||
@@ -30,7 +32,7 @@
 </script>
 
 <svelte:window onkeydown={keys} />
-<div class="ink-tools" role="group" aria-label="Drawing tools">
+<div bind:this={toolbar} class="ink-tools" role="group" aria-label="Drawing tools">
   <div class="tool-group">
     {#each Object.entries(tools) as [id, label]}
       <button

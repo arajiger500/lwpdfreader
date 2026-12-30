@@ -2,8 +2,11 @@
   import { onMount, tick, untrack } from 'svelte';
   import type { Annotation, Color, DocumentMeta, Progress, Rect } from '../lib/types';
   import { colors, newAnnotation } from '../lib/types';
+  import Whiteboard from './Whiteboard.svelte';
+  import type { BoardPin } from '../lib/types';
   import { exportPdf } from '../lib/exportPdf';
   import {
+    pinBoard,
     getFile,
     getAnnotations,
     saveAnnotation,
@@ -22,6 +25,7 @@
   import Icon from './Icon.svelte';
   let {
     doc,
+    documents,
     pdf,
     onBack,
     onError,
@@ -29,6 +33,7 @@
     onTheme,
   }: {
     doc: DocumentMeta;
+    documents: DocumentMeta[];
     pdf: PDFDocumentProxy;
     onBack: () => Promise<void>;
     onError: (e: unknown) => void;
@@ -36,6 +41,41 @@
     onTheme: () => void;
   } = $props();
   let viewer: Viewer;
+  let currentBoard = $state.raw<BoardPin>();
+  let attaching = $state(false);
+  let added = $state.raw<DocumentMeta[]>([]);
+  const pins = $derived.by(() => {
+    const map = new Map<number, BoardPin[]>();
+    for (const target of [...documents, ...added]) {
+      for (const a of target.board?.anchors ?? []) {
+        if (a.documentId !== doc.id) continue;
+        const list = map.get(a.page) ?? [];
+        list.push({ ...a, target });
+        map.set(a.page, list);
+      }
+    }
+    return map;
+  });
+  async function startBoard() {
+    if (sidebarView && !(await sidebarView.flushEditor())) return;
+    sidebar = false;
+    selected = null;
+    toggleFind(false);
+    draw(false);
+    focus = false;
+    attaching = true;
+  }
+  async function attach(page: number, x: number, y: number) {
+    if (!attaching) return;
+    attaching = false;
+    try {
+      const pin = await pinBoard(doc.id, page, x, y);
+      added = [...added, pin.target];
+      currentBoard = pin;
+    } catch (e) {
+      onError(e);
+    }
+  }
   let finding = $state(false);
   let findBar = $state.raw<FindBar | undefined>(undefined);
   let match = $state.raw<Match | null>(null);
@@ -58,6 +98,11 @@
     finding = open;
   }
   function shortcut(e: KeyboardEvent) {
+    if (currentBoard) return;
+    if (attaching && e.key === 'Escape') {
+      attaching = false;
+      return;
+    }
     if (viewerReady && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
       e.preventDefault();
       toggleFind(true);
@@ -202,7 +247,7 @@
       if (!(await ink.flush())) return;
       const file = await getFile(doc.id);
       if (!file) throw new Error('Original PDF missing.');
-      const snapshot = await exportBackup(doc.id);
+      const snapshot = await exportBackup(doc.id, false);
       await exportPdf(file, snapshot, doc.name, controller.signal);
     } catch (e) {
       if (!controller.signal.aborted) onError(e);
@@ -358,7 +403,14 @@
       }}><Icon name="sidebar" /></button
     >
   </header>
-  {#if finding}
+  {#if attaching}
+    <div class="reader-tools">
+      <span>Tap a point on the page</span><button
+        class="tool-button"
+        onclick={() => (attaching = false)}>Cancel</button
+      >
+    </div>
+  {:else if finding}
     <FindBar bind:this={findBar} {pdf} onPick={pick} onClose={() => toggleFind(false)} />
   {:else if drawing}
     <InkTools {ink} onDone={() => draw(false)} onHistory={history} />
@@ -423,6 +475,10 @@
     >{/if}
   <main class="reader-main">
     <Viewer
+      {pins}
+      onBoard={(pin) => (currentBoard = pin)}
+      {attaching}
+      onAttach={attach}
       bind:this={viewer}
       {pdf}
       {ink}
@@ -440,6 +496,7 @@
       onMessage={tell}
     />
     {#if sidebar}<Sidebar
+        onBoard={startBoard}
         bind:this={sidebarView}
         {annotations}
         {outline}
@@ -485,3 +542,9 @@
     </div>{/if}
   {#if message}<div class="toast" role="status">{message}</div>{/if}
 </div>
+
+{#if currentBoard}<Whiteboard
+    doc={currentBoard.target}
+    page={currentBoard.page}
+    onClose={() => (currentBoard = undefined)}
+  />{/if}

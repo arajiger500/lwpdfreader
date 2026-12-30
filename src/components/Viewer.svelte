@@ -10,7 +10,12 @@
   import { selectionRects } from '../lib/geometry';
   import type { InkSession } from '../lib/inkSession.svelte';
   import { type Match } from '../lib/find';
+  import type { BoardPin } from '../lib/types';
   let {
+    pins,
+    onBoard,
+    attaching,
+    onAttach,
     match,
     ink,
     pdf,
@@ -26,6 +31,10 @@
     onError,
     onMessage,
   }: {
+    pins: Map<number, BoardPin[]>;
+    onBoard: (pin: BoardPin) => void;
+    attaching: boolean;
+    onAttach: (page: number, x: number, y: number) => void;
     match: Match | null;
     ink: InkSession;
     pdf: PDFDocumentProxy;
@@ -237,7 +246,7 @@
     }, 180);
   }
   function keys(e: KeyboardEvent) {
-    if (!initialized) return;
+    if (!initialized || document.querySelector('dialog[open]')) return;
     const tag = (e.target as HTMLElement).tagName;
     if (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(tag)) return;
     if (e.key === 'ArrowRight' || e.key === 'PageDown') {
@@ -312,6 +321,10 @@
         {@const dim = measured.get(n) ?? fallback}
         <PdfPage
           match={match?.page === n ? match : null}
+          pins={pins.get(n) ?? []}
+          {onBoard}
+          {attaching}
+          {onAttach}
           {ink}
           {pdf}
           page={n}

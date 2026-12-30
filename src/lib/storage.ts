@@ -1,6 +1,12 @@
 import { validStroke, inkOrder, type Stroke } from './ink';
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { Annotation, DocumentMeta, Progress } from './types';
+import {
+  defaultProgress,
+  type Annotation,
+  type DocumentMeta,
+  type Progress,
+  type BoardPin,
+} from './types';
 import { validateAnnotations } from './core';
 
 interface Schema extends DBSchema {
@@ -129,7 +135,14 @@ export async function removeDocument(id: string) {
   const db = await database();
   const tx = db.transaction(['documents', 'files', 'annotations', 'settings', 'ink'], 'readwrite');
   try {
-    await tx.objectStore('documents').delete(id);
+    // Detach only this book's pins. Keep the drawing accessible after removal.
+    const docs = tx.objectStore('documents');
+    for (const d of await docs.getAll()) {
+      if (!d.board?.anchors.some((a) => a.documentId === id)) continue;
+      d.board.anchors = d.board.anchors.filter((a) => a.documentId !== id);
+      await docs.put(d);
+    }
+    await docs.delete(id);
     await tx.objectStore('files').delete(id);
     await tx.objectStore('ink').delete(IDBKeyRange.bound([id], [id, []]));
     for (const key of await tx.objectStore('annotations').index('by-document').getAllKeys(id))
@@ -174,6 +187,48 @@ export async function writeInk(strokes: Stroke[], add: boolean) {
       strokes.map((s) => (add ? store.put(s) : store.delete([documentId, page, s.id]))),
     );
     await tx.done;
+  } catch (e) {
+    return abort(tx, e);
+  }
+}
+
+export async function pinBoard(
+  documentId: string,
+  page: number,
+  x: number,
+  y: number,
+): Promise<BoardPin> {
+  const tx = (await database()).transaction('documents', 'readwrite');
+  try {
+    const parent = await tx.store.get(documentId);
+    if (
+      !parent ||
+      parent.board ||
+      !Number.isInteger(page) ||
+      page < 1 ||
+      page > parent.pageCount ||
+      ![x, y].every((n) => Number.isFinite(n) && n >= 0 && n <= 1)
+    )
+      throw new Error('Invalid whiteboard location.');
+    const now = Date.now();
+    const anchor = { documentId, page, x, y, id: crypto.randomUUID() };
+    const title = 'Whiteboard · ' + page;
+    const target: DocumentMeta = {
+      id: Array.from(crypto.getRandomValues(new Uint8Array(32)), (n) =>
+        n.toString(16).padStart(2, '0'),
+      ).join(''),
+      name: title,
+      addedAt: now,
+      lastOpened: now,
+      available: false,
+      size: 0,
+      pageCount: 1,
+      progress: defaultProgress(),
+      board: { title, paper: 'Blank', anchors: [anchor] },
+    };
+    await tx.store.add(target);
+    await tx.done;
+    return { ...anchor, target };
   } catch (e) {
     return abort(tx, e);
   }

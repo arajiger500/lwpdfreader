@@ -12,7 +12,10 @@
   }: {
     ink: InkSession;
     page: number;
-    viewport: PageViewport;
+    viewport: Pick<
+      PageViewport,
+      'rotation' | 'height' | 'width' | 'transform' | 'convertToPdfPoint'
+    >;
     box: number[];
   } = $props();
   let layer: SVGSVGElement;

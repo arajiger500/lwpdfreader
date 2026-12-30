@@ -1,5 +1,5 @@
 import { MAX_POINTS, UNIT, palettes, widths, type Brush, type Stroke } from './ink';
-import { defaultProgress, newAnnotation, type Backup, type Notebook } from './types';
+import { defaultProgress, type Backup, type Notebook } from './types';
 import { notebookPdf } from './notebook';
 
 interface OldStroke {
@@ -207,21 +207,17 @@ export async function convertLegacy(raw: unknown): Promise<Backup> {
       id,
       name: name + '.pdf',
       size: bytes.length,
-      notebook,
+      board: {
+        title: w.title,
+        paper: notebook.paper,
+        anchors: list.map(({ id, documentId, page, x, y }) => ({ id, documentId, page, x, y })),
+      },
       pageCount: 1,
       addedAt: w.updatedAt,
       lastOpened: w.updatedAt,
       available: false,
       progress: { ...defaultProgress(), fit: 'page' },
     });
-    for (const a of list) {
-      annotations.push({
-        ...newAnnotation(a.documentId, a.page, 'note', { note: 'Whiteboard → ' + name }),
-        id: 'board-link-' + a.id,
-        createdAt: w.updatedAt,
-        updatedAt: w.updatedAt,
-      });
-    }
     const view = frame(strokes);
     for (const s of strokes) ink.push(convert(s, id, view));
   }

@@ -8,7 +8,13 @@
   import { normalizedToScreen, screenToNormalized, textRects } from '../lib/geometry';
   import type { InkSession } from '../lib/inkSession.svelte';
   import { type Match, rangeForMatch } from '../lib/find';
+  import Icon from './Icon.svelte';
+  import type { BoardPin } from '../lib/types';
   let {
+    pins,
+    onBoard,
+    attaching,
+    onAttach,
     match,
     ink,
     pdf,
@@ -28,6 +34,10 @@
     onHit,
     onRegion,
   }: {
+    pins: BoardPin[];
+    onBoard: (pin: BoardPin) => void;
+    attaching: boolean;
+    onAttach: (page: number, x: number, y: number) => void;
     match: Match | null;
     ink: InkSession;
     pdf: PDFDocumentProxy;
@@ -265,6 +275,48 @@
     ></div>{/each}
   <div class="textLayer" bind:this={text}></div>
   {#if rendered && viewport}<InkLayer {ink} {page} {viewport} {box} />{/if}
+  {#if rendered && viewport}
+    {#if attaching}
+      <button
+        class="place-board"
+        aria-label="Place whiteboard on page {page}"
+        onclick={(e) => {
+          e.stopPropagation();
+          if (!viewport) return;
+          const b = host.getBoundingClientRect();
+          const [x, y] = viewport.convertToPdfPoint(
+            e.detail ? e.clientX - b.left : b.width / 2,
+            e.detail ? e.clientY - b.top : b.height / 2,
+          );
+          const unit = (n: number) => Math.min(1, Math.max(0, n));
+          onAttach(
+            page,
+            unit((x - box[0]) / (box[2] - box[0])),
+            unit((y - box[1]) / (box[3] - box[1])),
+          );
+        }}
+      ></button>
+    {:else if !regionMode}
+      {#each pins as pin (pin.id)}
+        {@const [x, y] = viewport.convertToViewportPoint(
+          box[0] + pin.x * (box[2] - box[0]),
+          box[1] + pin.y * (box[3] - box[1]),
+        )}
+        <button
+          class="board-pin"
+          data-pin={pin.id}
+          aria-label={'Open whiteboard: ' + pin.target.board?.title}
+          title={pin.target.board?.title}
+          style:left={x + 'px'}
+          style:top={y + 'px'}
+          onclick={(e) => {
+            e.stopPropagation();
+            onBoard(pin);
+          }}><Icon name="board" size={17} /></button
+        >
+      {/each}
+    {/if}
+  {/if}
   {#if noText && !ink.notebook && ink.tool === 'hand'}<div class="no-text">
       Image-only page · Use Region highlight to mark an area
     </div>{/if}
@@ -276,3 +328,40 @@
       style:height={Math.abs(drag.endY - drag.y) + 'px'}
     ></div>{/if}
 </div>
+
+<style>
+  .board-pin,
+  .place-board {
+    position: absolute;
+    z-index: 6;
+  }
+  .board-pin {
+    transform: translate(-50%, -50%);
+    width: 30px;
+    height: 30px;
+    background: #23604c;
+    color: white;
+    border-radius: 50%;
+    border: 2px solid white;
+    display: grid;
+    place-items: center;
+    box-shadow: 0 1px 6px #1236;
+    padding: 0;
+  }
+  .board-pin::after {
+    content: '';
+    position: absolute;
+    inset: -6px;
+  }
+  .board-pin:hover {
+    background: #143a2c;
+  }
+  .place-board,
+  .place-board:hover {
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    cursor: crosshair;
+    background: #34715c0a;
+  }
+</style>

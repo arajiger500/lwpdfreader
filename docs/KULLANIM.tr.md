@@ -26,8 +26,10 @@
 - **Restore backup** ile JSON dosyasını yükle. Defter kâğıdı yeniden oluşturulur. Diğer belgeler için aynı orijinal PDF’yi tekrar içe aktar. Yedekler birleştirildiği için eski bir yedek silinmiş çizgileri yeniden getirebilir.
 - Uygulamayı ilk kez çevrimiçiyken aç. **Ready to read offline** uyarısını gördükten sonra bağlantısız kullanabilirsin. Veriler tarayıcıya ve site adresine bağlıdır. Önizlemeden başka bir adrese geçmeden önce yedek al.
 
-## Eski beyaz tahta yedekleri
+## Kitaba bağlı beyaz tahtalar
 
-**Restore backup** ile eski çalışma alanının v3 JSON yedeğini doğrudan seçebilirsin. Her silinmemiş tahta, tüm çizimler tek sayfaya sığacak şekilde ayrı bir deftere dönüşür. Bağlı PDF sayfalarına ilgili defterin adını içeren notlar eklenir. **Import PDF** ile orijinal dosyaları tekrar açınca çizimler sayfalarına bağlanır.
+**Restore backup** ile orijinal v3 JSON dosyanı seç. Daha önce tahtalar ayrı defterlere dönüştüyse onları silmeden orijinal yedeği yeniden yükle. Önceki dönüştürülmüş dosyada nokta koordinatları yok. Eksik görünen kitapları **Import PDF** ile aynı PDF dosyasından ekle.
 
-Eski sonsuz tuval, kalem basıncı, bağlantı iğneleri ve silme geçmişi yeni biçime taşınmaz. Eski yedeği de sakla. Aynı yedeği tekrar yüklemek çizimleri çoğaltmaz, ancak daha eski bir yedek daha sonra sildiğin çizimleri geri getirebilir.
+Sayfadaki yeşil tahta simgesine dokun. Tahta kitabın üzerinde açılır. **Done** ile aynı yere dönersin. Yeni bir tahta için yan panelde **Pin whiteboard** seç ve sayfadaki bir noktaya dokun. Kitap yedeği bağlantıları ve tahta çizimlerini içerir. Bağlantısı kalmamış tahtalar kütüphanede **Unlinked whiteboard** olarak görünür.
+
+Eski tahtadaki çizimler oranları korunarak yakınlaştırılabilir bir yüzeye sığdırılır. Sonsuz tuval, kalem basıncı ve silme geçmişi aktarılmaz. Eski yedeği sakla.
