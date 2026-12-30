@@ -391,22 +391,28 @@ test('an unsaved note cannot be discarded by closing the sidebar or leaving the 
       return key === undefined ? original.call(this, value) : original.call(this, value, key);
     };
   });
-  await editor.fill('Keep this unsaved thought safe.');
-  await expect(page.getByLabel('Retry saving note')).toHaveText('Not saved — retry');
-  await page.getByLabel('Close sidebar', { exact: true }).click();
-  await expect(page.getByLabel('Your note', { exact: true })).toHaveValue(
-    'Keep this unsaved thought safe.',
-  );
-  await page.getByLabel('Back to library').click();
-  await expect(page.getByLabel('Your note', { exact: true })).toHaveValue(
-    'Keep this unsaved thought safe.',
-  );
+  const draft = 'Keep this unsaved thought safe.';
+  const status = page.getByLabel('Retry saving note');
+  const dismiss = page.getByLabel('Dismiss error');
+  await editor.fill(draft);
+  await editor.blur();
+  await expect(status).toHaveText('Not saved — retry');
+  for (const action of ['Close sidebar', 'Back to library']) {
+    // A still-visible draft can be an in-flight write. Require a fresh quota
+    // error for each attempt before allowing the next write to succeed.
+    await dismiss.click();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await page.getByLabel(action, { exact: true }).click();
+    await expect(page.getByRole('alert')).toContainText('Storage is full');
+    await expect(status).toHaveText('Not saved — retry');
+    await expect(editor).toHaveValue(draft);
+  }
   await page.evaluate(() => (window as unknown as { restoreWrites: () => void }).restoreWrites());
-  await page.getByLabel('Dismiss error').click();
+  await dismiss.click();
   await page.getByLabel('Back to library').click();
   await page.locator('.document-open').click();
   await page.getByLabel('Toggle document sidebar').click();
-  await expect(page.locator('.sidebar')).toContainText('Keep this unsaved thought safe.');
+  await expect(page.locator('.sidebar')).toContainText(draft);
 });
 
 test('fit width keeps mixed-size pages within the portrait viewport', async ({ page }) => {
