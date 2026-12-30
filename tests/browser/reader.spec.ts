@@ -1,5 +1,6 @@
 import { test, expect, type Page } from './fixtures';
 import { readFile, writeFile } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 async function importPdf(page: Page, file = 'study.pdf') {
   await page.goto('/');
   await page.getByLabel('Import PDF file', { exact: true }).setInputFiles('tests/fixtures/' + file);
@@ -182,7 +183,7 @@ test('large PDF benchmark: bounded canvases and distant navigation', async ({ pa
     samples,
   };
   await writeFile(
-    'test-results/performance-' + fixture.replace('.pdf', '') + '.json',
+    join(test.info().project.outputDir, 'performance-' + basename(fixture, '.pdf') + '.json'),
     JSON.stringify(report, null, 2),
   );
   console.log('PERFORMANCE', JSON.stringify(report));
@@ -307,7 +308,7 @@ test('5,000 annotations: validated restore, bounded sidebar and page lookup', as
   await expect(page.getByRole('button', { name: 'Show more (4800 remaining)' })).toBeVisible();
   const report = {
     date: new Date().toISOString(),
-    environment: 'Chromium on Linux, 1,500-page vector fixture',
+    environment: `${test.info().project.use.browserName} on ${process.platform}, 1,500-page vector fixture`,
     annotations: 5000,
     backupBytes: Buffer.byteLength(JSON.stringify(b)),
     importMs,
@@ -315,7 +316,10 @@ test('5,000 annotations: validated restore, bounded sidebar and page lookup', as
     distantNavigationMs: navigationMs,
     sidebarMountedItems: 200,
   };
-  await writeFile('test-results/annotations.json', JSON.stringify(report, null, 2));
+  await writeFile(
+    join(test.info().project.outputDir, 'annotations.json'),
+    JSON.stringify(report, null, 2),
+  );
   console.log('ANNOTATIONS', JSON.stringify(report));
 });
 test('failed annotation writes stay visibly unsaved and can be retried', async ({ page }) => {
@@ -375,6 +379,9 @@ test('an unsaved note cannot be discarded by closing the sidebar or leaving the 
 }) => {
   await importPdf(page);
   await page.getByLabel('Add page note', { exact: true }).click();
+  // Wait for the initial empty note to commit before failing edits to it.
+  const editor = page.getByLabel('Your note', { exact: true });
+  await expect(editor).toBeEditable();
   await page.evaluate(() => {
     const original = IDBObjectStore.prototype.put;
     (window as unknown as { restoreWrites: () => void }).restoreWrites = () =>
@@ -384,7 +391,7 @@ test('an unsaved note cannot be discarded by closing the sidebar or leaving the 
       return key === undefined ? original.call(this, value) : original.call(this, value, key);
     };
   });
-  await page.getByLabel('Your note', { exact: true }).fill('Keep this unsaved thought safe.');
+  await editor.fill('Keep this unsaved thought safe.');
   await expect(page.getByLabel('Retry saving note')).toHaveText('Not saved — retry');
   await page.getByLabel('Close sidebar', { exact: true }).click();
   await expect(page.getByLabel('Your note', { exact: true })).toHaveValue(

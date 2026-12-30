@@ -121,7 +121,9 @@
   }
   async function persist(a: Annotation): Promise<boolean> {
     try {
-      await saveAnnotation(a);
+      // A reload right after a highlight should reopen its page, even inside
+      // the normal 600 ms scroll debounce. Do not rely on async pagehide work.
+      await Promise.all([saveAnnotation(a), writer.flush()]);
       const old = annotations.findIndex((x) => x.id === a.id);
       annotations = old < 0 ? [...annotations, a] : annotations.map((x) => (x.id === a.id ? a : x));
       if (selected?.id === a.id) selected = a;

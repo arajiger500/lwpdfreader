@@ -1,6 +1,6 @@
 # Verification and acceptance
 
-Automated testing is against Linux Chromium, real generated PDFs, production assets, WASM and IndexedDB. It does not establish real iPad Safari compatibility or performance.
+Automated testing uses Chromium and WebKit on Linux, generated PDFs, production assets, WASM and IndexedDB. It does not establish real iPad Safari compatibility or performance.
 
 ## Automated checks
 
@@ -24,7 +24,6 @@ Automated testing is against Linux Chromium, real generated PDFs, production ass
 8. Enable Airplane Mode, disable Wi-Fi, force close and launch the Home Screen app. Open an imported PDF, navigate to uncached pages, highlight, note, bookmark, and reload. Keep the device offline during this whole exercise.
 9. Exercise limited quota with a disposable test profile. Check that a failed save is visible and unsaved note text stays available for retry. Do not fill the user’s real device as an automated experiment. Check Settings → Safari storage cleanup: expect data loss and recover from originals + backup.
 10. Deploy a new build while an old reader is open. Verify it waits for an explicit library update and local documents/annotations survive. Test VoiceOver, keyboard navigation, 44 px touch hit areas, dark theme and safe-area insets.
-
 11. Draw with Pencil, write dots and long curves, toggle straight lines and ignore finger input, then scroll with the hand. Verify placement at each rotation and zoom. Undo and redo a swipe across multiple strokes. Try rapid tool changes and accidental palm contacts.
 12. Create each kind of notebook. Export a JSON backup, restore into a new profile and reopen without a separate paper file. Export an annotated PDF offline to Files. Check ink, highlights and Unicode comments in another PDF viewer.
 13. Search for a repeated phrase. Move between matches during scanning, change the query, and close search. Confirm that match overlays disappear and saved highlights remain.
@@ -41,7 +40,7 @@ LWPDF_BENCHMARK_FILE=heavy.pdf npm run test:browser -- --grep 'large PDF benchma
 npm run benchmark:core
 ```
 
-The heavy fixture has 1,500 pages and 64 unique, deterministic 2048×2048 noise JPEGs reused across pages (~163 MiB). It is intentionally not committed. The browser benchmark samples 40 jumps, initial import, local reopen, zoom, live canvases, main JS heap and Linux aggregate Chromium process RSS (including shared mappings and browser overhead). Preserve `test-results/performance-heavy.json` before a new full test run clears that folder. Run the optional WebKit suite with `npx playwright install --with-deps webkit` and `LWPDF_WEBKIT=1 npm run test:browser`. Each case gets its own temporary persistent WebKit profile because ephemeral WebKit rejected even a one-byte Blob write to IndexedDB in this environment. The Chromium process memory benchmark and CDP pen simulation run only in Chromium.
+The heavy fixture has 1,500 pages and 64 unique, deterministic 2048×2048 noise JPEGs reused across pages (~163 MiB). It is intentionally not committed. The browser benchmark samples 40 jumps, initial import, local reopen, zoom, live canvases, main JS heap and Linux aggregate Chromium process RSS (including shared mappings and browser overhead). The command above writes `test-results-heavy/performance-heavy.json`. The report follows the Playwright output directory, which is cleared on the next run using that directory. Run the optional WebKit suite with `npx playwright install --with-deps webkit` and `LWPDF_WEBKIT=1 npm run test:browser`. Each case gets its own temporary persistent WebKit profile because ephemeral WebKit rejected even a one-byte Blob write to IndexedDB in this environment. The Chromium process memory benchmark and CDP pen simulation run only in Chromium.
 
 ## Drawing release verification
 
